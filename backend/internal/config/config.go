@@ -16,6 +16,9 @@ type Config struct {
 	LogLevel       string
 	LogFormat      string
 	LogFile        string
+	// Database connection pool settings.
+	DBMaxOpenConns int
+	DBMaxIdleConns int
 }
 
 func getenv(key, fallback string) string {
@@ -42,6 +45,12 @@ func Load() Config {
 		}
 	}
 
+	dbMaxOpen := intEnv("DB_MAX_OPEN_CONNS", 25)
+	dbMaxIdle := intEnv("DB_MAX_IDLE_CONNS", 10)
+	if dbMaxIdle > dbMaxOpen {
+		dbMaxIdle = dbMaxOpen
+	}
+
 	env := getenv("APP_ENV", "development")
 
 	// Format defaults to json in production, console elsewhere.
@@ -66,5 +75,16 @@ func Load() Config {
 		LogLevel:       getenv("LOG_LEVEL", "info"),
 		LogFormat:      logFormat,
 		LogFile:        logFile,
+		DBMaxOpenConns: dbMaxOpen,
+		DBMaxIdleConns: dbMaxIdle,
 	}
+}
+
+func intEnv(key string, fallback int) int {
+	if raw := os.Getenv(key); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
 }

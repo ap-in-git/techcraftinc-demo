@@ -45,6 +45,8 @@ func main() {
 	timeout := flag.Duration("timeout", 60*time.Second, "per-request timeout")
 	keyPrefix := flag.String("key-prefix", "load", "Idempotency-Key prefix (request index is appended)")
 	progressEvery := flag.Duration("progress", 5*time.Second, "progress print interval (0 disables)")
+	maxRetries := flag.Int("max-retries", 2, "retry transient transport errors with the same Idempotency-Key")
+	retryDelay := flag.Duration("retry-delay", 25*time.Millisecond, "delay between transport-error retries")
 	flag.Parse()
 
 	users := []string{*userID}
@@ -97,6 +99,7 @@ func main() {
 
 	var next atomic.Int64
 	var done atomic.Int64
+	var retries atomic.Int64
 	var wg sync.WaitGroup
 	statsCh := make(chan *workerStats, *concurrency)
 	start := time.Now()
@@ -132,22 +135,41 @@ func main() {
 				uid := users[(i-1)%len(users)]
 				key := fmt.Sprintf("%s-%d", *keyPrefix, i)
 
-				req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, bookingURL, bytes.NewReader(payload))
-				if err != nil {
-					st.errs["build_request"]++
-					done.Add(1)
-					continue
-				}
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("X-User-Id", uid)
-				req.Header.Set("Idempotency-Key", key)
-
 				reqStart := time.Now()
-				resp, err := client.Do(req)
+				var resp *http.Response
+				var err error
+				buildFailed := false
+				for attempt := 0; ; attempt++ {
+					req, buildErr := http.NewRequestWithContext(context.Background(), http.MethodPost, bookingURL, bytes.NewReader(payload))
+					if buildErr != nil {
+						err = buildErr
+						buildFailed = true
+						break
+					}
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("X-User-Id", uid)
+					req.Header.Set("Idempotency-Key", key)
+
+					resp, err = client.Do(req)
+					if err == nil {
+						break
+					}
+					if attempt >= *maxRetries || !retryableTransportError(err) {
+						break
+					}
+					retries.Add(1)
+					if *retryDelay > 0 {
+						time.Sleep(*retryDelay)
+					}
+				}
 				lat := time.Since(reqStart)
 				st.latencies = append(st.latencies, lat)
 				if err != nil {
-					st.errs[classifyErr(err)]++
+					if buildFailed {
+						st.errs["build_request"]++
+					} else {
+						st.errs[classifyErr(err)]++
+					}
 					done.Add(1)
 					continue
 				}
@@ -194,6 +216,9 @@ func main() {
 	}
 	fmt.Println()
 
+	if n := retries.Load(); n > 0 {
+		fmt.Printf("client retries (same Idempotency-Key): %d\n", n)
+	}
 	errTotal := 0
 	for _, v := range errs {
 		errTotal += v
@@ -279,6 +304,18 @@ func printEventState(client *http.Client, base, eventID string) {
 		return
 	}
 	fmt.Printf("event state: capacity=%d remaining=%d soldOut=%v\n", ev.Capacity, ev.Remaining, ev.SoldOut)
+}
+
+// retryableTransportError reports whether a request failure happened at the
+// transport layer and is safe to retry with the same Idempotency-Key.
+func retryableTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "connection reset") ||
+		strings.Contains(s, "eof") ||
+		strings.Contains(s, "broken pipe")
 }
 
 func classifyErr(err error) string {

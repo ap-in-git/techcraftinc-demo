@@ -41,6 +41,8 @@ go run ./cmd/seed -reset    # destructive: TRUNCATE all tables then reseed (loca
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `LOG_FORMAT` | `console` (`json` in production) | `console` or `json` |
 | `LOG_FILE` | `logs/backend.log` | Rotating file (50 MB × 7 backups, 30 days, gzip). `-` / `off` / `none` disables file output |
+| `DB_MAX_OPEN_CONNS` | `25` | Max open Postgres connections (`database/sql` pool); raise for high-concurrency read/write runs |
+| `DB_MAX_IDLE_CONNS` | `10` | Max idle connections kept in the pool |
 
 ## API
 
@@ -134,7 +136,9 @@ Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
 
 ### Reserve — `POST /api/bookings`
 
-1. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Then validate the event/tiers and insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and one `order_items` row per tier (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). For each item, allocate its `qty` from that tier's 4 `inventory_buckets` (`event_id = ? AND tier_id = ?`):
+1. **Fast path — idempotency + read-only availability precheck** (`CreateBooking`): one query checks both user existence and any existing `idempotency_keys` row; a stored snapshot is replayed immediately (even after sell-out) and a hash mismatch returns `422`. For a new key, a single read-only query loads event/tiers, per-order limits and `SUM(inventory_buckets.remaining)` per tier; if any tier is short it returns `409 SOLD_OUT` **without opening a transaction or writing/rolling back rows**. Only requests that may succeed proceed to the reservation transaction.
+
+2. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Validate the event/tiers (and re-check current availability before inserts), then insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and one `order_items` row per tier (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). For each item, allocate its `qty` from that tier's 4 `inventory_buckets` (`event_id = ? AND tier_id = ?`):
    - **Fast path:** pick a random bucket and atomically take the whole qty:
      ```sql
      UPDATE inventory_buckets
@@ -148,12 +152,12 @@ Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
 
 ### Pay — `POST /api/bookings/:id/payment`
 
-2. **Validate + claim**: load the booking, require `X-User-Id` = owner (`403` otherwise), reject terminal states (already `PAID` → `200`, `PAYMENT_FAILED` → `402`, `EXPIRED` → `410`, `CANCELLED` → `409`). Atomically claim the single payment row `PENDING → PROCESSING` and verify the hold is unexpired; if the hold already elapsed, roll back the claim, release the reservation without charging (`payments VOIDED`, order/items `EXPIRED`, inventory restored) and return `410`. Losing concurrent payment requests poll for the winner's outcome (`409 PAYMENT_IN_PROGRESS` after 1.5s).
-3. **Charge outside the transaction** (simulated, provider ref = `sim_<orderId>`, idempotent per order).
-4. **Success — Tx2 confirm**: conditional `HELD → CONFIRMED` only while `expires_at > now()`; if all lines transition, mark order `PAID` + `paid_at`, payment `PROCESSING → SUCCEEDED` + `provider_ref`, write `order.paid` outbox, commit → `200 BookingResponse`.
-5. **Decline**: release `HELD → RELEASED` (`booking_allocations` restored into their exact buckets once per winning conditional transition), order `PAYMENT_FAILED`, payment `PROCESSING → FAILED` + `failure_reason`, outbox `order.payment_failed`, commit → `402`.
-6. **Expiry race after charge** (hold expired before confirm): items `EXPIRED` with bucket allocations restored, order `EXPIRED`, payment `PROCESSING → REFUNDED`, outbox `payment.refunded` + `order.expired`, commit → `410`.
-7. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE SKIP LOCKED`, conditional `HELD → EXPIRED`, restores each item's bucket allocations once (ordered by `event_id, bucket_no` to avoid deadlocks), expires orders with no `HELD` lines left, voids `PENDING` payments / refunds `PROCESSING` payments, and completes stale `IN_PROGRESS` idempotency keys as `410`.
+3. **Validate + claim**: load the booking, require `X-User-Id` = owner (`403` otherwise), reject terminal states (already `PAID` → `200`, `PAYMENT_FAILED` → `402`, `EXPIRED` → `410`, `CANCELLED` → `409`). Atomically claim the single payment row `PENDING → PROCESSING` and verify the hold is unexpired; if the hold already elapsed, roll back the claim, release the reservation without charging (`payments VOIDED`, order/items `EXPIRED`, inventory restored) and return `410`. Losing concurrent payment requests poll for the winner's outcome (`409 PAYMENT_IN_PROGRESS` after 1.5s).
+4. **Charge outside the transaction** (simulated, provider ref = `sim_<orderId>`, idempotent per order).
+5. **Success — Tx2 confirm**: conditional `HELD → CONFIRMED` only while `expires_at > now()`; if all lines transition, mark order `PAID` + `paid_at`, payment `PROCESSING → SUCCEEDED` + `provider_ref`, write `order.paid` outbox, commit → `200 BookingResponse`.
+6. **Decline**: release `HELD → RELEASED` (`booking_allocations` restored into their exact buckets once per winning conditional transition), order `PAYMENT_FAILED`, payment `PROCESSING → FAILED` + `failure_reason`, outbox `order.payment_failed`, commit → `402`.
+7. **Expiry race after charge** (hold expired before confirm): items `EXPIRED` with bucket allocations restored, order `EXPIRED`, payment `PROCESSING → REFUNDED`, outbox `payment.refunded` + `order.expired`, commit → `410`.
+8. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE SKIP LOCKED`, conditional `HELD → EXPIRED`, restores each item's bucket allocations once (ordered by `event_id, bucket_no` to avoid deadlocks), expires orders with no `HELD` lines left, voids `PENDING` payments / refunds `PROCESSING` payments, and completes stale `IN_PROGRESS` idempotency keys as `410`.
 
 Invariant checked in tests after every scenario:
 
@@ -288,19 +292,35 @@ go run ./cmd/loadtest -requests 50000 -concurrency 1000 \
   -users-file /tmp/load_users.txt -key-prefix load50k -timeout 30s
 ```
 
-Historical result (taken before per-tier bucketing; 12 buckets now: 4 per tier): Apple Silicon, API + podman Postgres 5 CPU / 8 GB, seed capacity 650, 4 buckets, concurrency 1000, request logging disabled):
+Optimized result (current per-tier schema, GA quota 500; Apple Silicon, API + podman Postgres 5 CPU / 8 GB, 1,000 in-flight, request logging disabled, pool `DB_MAX_OPEN_CONNS=80` / `DB_MAX_IDLE_CONNS=40`, loadtest retries transient resets with the same Idempotency-Key):
 
-- 50,000 requests (50,000 unique users) in **43.2s** → **~1,157 req/s**
-- **650 × 201** (reserved) · **49,324 × 409** (sold out) · 26 transport-level client resets (~0.05%, no 5xx)
-- latency: p50 720ms · **p95 2.02s** · p99 2.82s · max 5.29s
-- DB after: exactly 650 orders, 650 idempotency keys, bucket remaining 0, `event_invariant_violations` 0 → no oversell under 50k unique-user attempts.
+```bash
+DB_MAX_OPEN_CONNS=80 DB_MAX_IDLE_CONNS=40 \
+  PORT=8080 APP_ENV=production LOG_LEVEL=error LOG_FILE=off RUN_REAPER=false go run ./cmd/server
+go run ./cmd/loadtest -requests 50000 -concurrency 1000 \
+  -users-file /tmp/load_users.txt -key-prefix load50k -timeout 30s -progress 2s
+```
 
-Observations / next bottlenecks to address for the real 50k-concurrent target:
+- 50,000 requests (50,000 unique users) in **7.72s** → **~6,481 req/s**
+- **500 × 201** (GA quota reserved) · **49,500 × 409** (sold out) · 621 transient `connection_reset` retried with the same `Idempotency-Key` → **0 final client errors**, no 5xx
+- latency: avg 153ms · p50 112ms · **p95 362ms** (&lt; 500ms target) · p99 1.187s · max 2.544s
+- DB after: exactly 500 orders, 500 order items, 500 idempotency keys; GA remaining 0, event remaining 150 (VIP 50 + Front Row 100); `event_invariant_violations` 0 → no oversell and retries idempotent.
 
-1. **DB connection pool = 25** (`database.Connect`) serializes query execution; in-flight requests queue in Go's `sql.DB`, which dominates p95 (2s at 1,000 in-flight). Tune pool size / PgBouncer for the deployment.
-2. **Single API + single Postgres instance** in this test; the assignment's 50k concurrent + p95 < 500ms target needs horizontal API scaling, connection pooling, admission control/queueing and read caching as described in `architecture.html`/`DESIGN.md`.
-3. **True 50k simultaneous connections from one host is not practical locally** (macOS ephemeral port range ~16k + single client); "50,000 users" here means 50,000 unique users/requests with up to 1,000 in-flight. Load testing from multiple client hosts / behind a LB is the realistic way to push to 50k concurrent.
-4. The ~26 connection resets are transport-level (no server 5xx logged, DB invariants clean); worth reviewing `http.Server` keep-alive/IdleTimeout settings and adding retry with the same `Idempotency-Key` for transient client resets.
+What made the difference (previous baseline was p95 2.017s, ~1,157 req/s, pool 25):
+
+1. **Read-only sold-out fast path** — sold-out requests now execute two plain SELECTs (combined user+idempotency check, single event/tier/bucket-sum query) and return 409 with no transaction, inserts, bucket update attempts or rollback. The atomic conditional bucket `UPDATE` inside the transaction remains authoritative.
+2. **Configurable DB pool** (`DB_MAX_OPEN_CONNS` / `DB_MAX_IDLE_CONNS`) — 80/40 instead of hardcoded 25/10 prevents sold-out checks from queueing behind 25 connections.
+3. **In-transaction availability check before inserts** — requests that slip through the precheck during a sell-out wave fail before inserting order/payment/items.
+4. **Retry-safe load generator** — transient TCP resets (burst dialing against the macOS 128 accept backlog) are retried up to twice with the same `Idempotency-Key`; the DB still ends with one order per successful key.
+
+Remaining scale notes for the real 50k-simultaneous / 99.99% target:
+
+1. **Single API + single Postgres** here; production needs stateless API pods behind a LB, Postgres multi-AZ + replicas, PgBouncer transaction pooling, admission control/waiting room and edge read caching as described in `architecture.html`/`DESIGN.md`.
+2. **True 50k simultaneous connections from one host is not practical locally** (macOS ephemeral port range ~16k, accept backlog 128); "50,000 users" means 50,000 unique users/requests with up to 1,000 in-flight. Use multiple client hosts or a distributed load test behind an LB.
+3. **Success-path capacity at 50k orders is not measured** — GA quota 500 means only 500 requests took the full write path; raise quotas/buckets (or use multiple events/tiers) and add a mixed reserve+pay scenario to measure write-heavy throughput.
+4. **Logging was disabled** (`LOG_LEVEL=error LOG_FILE=off`); at production volume sample INFO logs or ship asynchronously.
+
+Historical baseline (pre-optimization, event-level 650 capacity, pool fixed at 25, no precheck): 43.2s (~1,157 req/s), 650×201 / 49,324×409, 26 resets, p50 720ms, p95 2.017s, p99 2.818s — see the root `stress-report.html` for full charts and comparison.
 
 ## Layout
 

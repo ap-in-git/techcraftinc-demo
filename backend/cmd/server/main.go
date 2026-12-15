@@ -41,9 +41,11 @@ func main() {
 		zap.String("log_level", cfg.LogLevel),
 		zap.String("log_format", cfg.LogFormat),
 		zap.String("log_file", cfg.LogFile),
+		zap.Int("db_max_open_conns", cfg.DBMaxOpenConns),
+		zap.Int("db_max_idle_conns", cfg.DBMaxIdleConns),
 	)
 
-	db, err := database.Connect(cfg.DatabaseURL, lg)
+	db, err := database.ConnectWithPool(cfg.DatabaseURL, cfg.DBMaxOpenConns, cfg.DBMaxIdleConns, lg)
 	if err != nil {
 		fatal("database connection failed", err)
 	}

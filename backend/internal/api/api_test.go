@@ -907,6 +907,68 @@ func TestPaymentRouteValidationAndOwnership(t *testing.T) {
 		t.Fatalf("owner payment status=%d body=%s", status, respBody)
 	}
 }
+func TestSoldOutPrecheckAndReplayAfterSellOut(t *testing.T) {
+	resetDB(t)
+	if err := testsupport.SetTierCapacities(testDB, 5, 5, 4); err != nil {
+		t.Fatalf("set capacities: %v", err)
+	}
+
+	body := bookingBody(eventID, item{TierID: gaTierID, Qty: 4})
+	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "sellout-key-1", body)
+	if status != http.StatusCreated {
+		t.Fatalf("reserve status = %d body=%s", status, respBody)
+	}
+	var booking service.BookingResponse
+	if err := json.Unmarshal(respBody, &booking); err != nil {
+		t.Fatalf("decode booking: %v", err)
+	}
+	if got := tierRemaining(t, gaTierID); got != 0 {
+		t.Fatalf("GA remaining = %d, want 0", got)
+	}
+	assertInvariant(t)
+
+	// New key on a sold-out tier takes the read-only fast path: 409 with no
+	// order, item, payment or idempotency row left behind.
+	status, respBody = do(t, http.MethodPost, "/api/bookings", userKenji, "sellout-key-2", bookingBody(eventID, item{TierID: gaTierID, Qty: 1}))
+	if status != http.StatusConflict || errCode(t, respBody) != "SOLD_OUT" {
+		t.Fatalf("sold out status = %d body=%s", status, respBody)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
+		t.Fatalf("orders after sold-out precheck = %d, want 1", n)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM payments`); n != 1 {
+		t.Fatalf("payments after sold-out precheck = %d, want 1", n)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM order_items`); n != 1 {
+		t.Fatalf("order_items after sold-out precheck = %d, want 1", n)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM idempotency_keys`); n != 1 {
+		t.Fatalf("idempotency_keys after sold-out precheck = %d, want 1", n)
+	}
+	if got := tierRemaining(t, gaTierID); got != 0 {
+		t.Fatalf("GA remaining after failed precheck = %d, want 0", got)
+	}
+	assertInvariant(t)
+
+	// Replaying the original completed key must still return its stored 201
+	// snapshot even though the tier is sold out now.
+	status, respBody = do(t, http.MethodPost, "/api/bookings", userAva, "sellout-key-1", body)
+	if status != http.StatusCreated {
+		t.Fatalf("replay after sold-out status = %d body=%s", status, respBody)
+	}
+	var replay service.BookingResponse
+	if err := json.Unmarshal(respBody, &replay); err != nil {
+		t.Fatalf("decode replay: %v", err)
+	}
+	if replay.ID != booking.ID || replay.Status != "PENDING_PAYMENT" {
+		t.Fatalf("replay mismatch: got %+v want id %s", replay, booking.ID)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
+		t.Fatalf("orders after replay = %d, want 1", n)
+	}
+	assertInvariant(t)
+}
+
 func TestValidationErrors(t *testing.T) {
 	resetDB(t)
 

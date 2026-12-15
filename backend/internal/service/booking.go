@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -110,13 +111,39 @@ func (s *Service) CreateBooking(ctx context.Context, userID, idemKey string, in 
 	}
 	reqHash := canonicalRequestHash(norm)
 
-	var userCount int64
-	if err := s.db.WithContext(ctx).Table("users").Where("id = ?", userID).Count(&userCount).Error; err != nil {
-		return 0, nil, fmt.Errorf("check user: %w", err)
+	// One round trip checks both user existence and any existing idempotency
+	// row. Replays/in-flight duplicates are handled before the sold-out fast
+	// path so retries keep returning their original 201 even after sell-out.
+	userExists, existingOutcome, existingInProgress, foundExisting, err := s.checkUserAndIdempotency(ctx, userID, idemKey, reqHash)
+	if err != nil {
+		return 0, nil, err
 	}
-	if userCount == 0 {
+	if !userExists {
 		o := errOutcome(404, "USER_NOT_FOUND", "Unknown mock user.")
 		return o.status, o.body, nil
+	}
+	if foundExisting {
+		if !existingInProgress {
+			if existingOutcome.status == http.StatusCreated {
+				s.logFor(ctx).Info("idempotency replay",
+					zap.String("user_id", userID),
+					zap.String("idempotency_key", idemKey),
+					zap.Int("status", existingOutcome.status),
+				)
+			}
+			return existingOutcome.status, existingOutcome.body, nil
+		}
+	} else {
+		// Read-only sold-out precheck. Most requests during a sell-out storm
+		// fail here with a few plain SELECTs — no transaction, no writes, no
+		// bucket lock contention or rollback work.
+		preOutcome, err := s.precheckReservation(ctx, userID, norm)
+		if err != nil {
+			return 0, nil, err
+		}
+		if preOutcome != nil {
+			return preOutcome.status, preOutcome.body, nil
+		}
 	}
 
 	// Claim the idempotency key and reserve inventory in one short tx. If a
@@ -149,6 +176,74 @@ func (s *Service) CreateBooking(ctx context.Context, userID, idemKey string, in 
 		}
 	}
 	return outcome.status, outcome.body, nil
+}
+
+// checkUserAndIdempotency performs a single round trip that checks whether the
+// mock user exists and whether there is an existing idempotency row for
+// (userID, key). It returns found=true when a row exists; inProgress=true means
+// the first request is still running or has no stored snapshot yet.
+func (s *Service) checkUserAndIdempotency(ctx context.Context, userID, key, reqHash string) (userExists bool, outcome *apiOutcome, inProgress bool, found bool, err error) {
+	var (
+		reqHashNS    sql.NullString
+		statusNS     sql.NullString
+		respStatusNS sql.NullInt64
+		respBodyNS   sql.NullString
+	)
+	row := s.db.WithContext(ctx).Raw(
+		`SELECT EXISTS (SELECT 1 FROM users WHERE id = ?) AS user_exists,
+		        ik.request_hash, ik.status, ik.response_status,
+		        COALESCE(ik.response_body::text, '')
+		 FROM (SELECT 1) singleton
+		 LEFT JOIN idempotency_keys ik ON ik.user_id = ? AND ik.key = ?`,
+		userID, userID, key,
+	).Row()
+	if err := row.Scan(&userExists, &reqHashNS, &statusNS, &respStatusNS, &respBodyNS); err != nil {
+		return false, nil, false, false, fmt.Errorf("lookup user/idempotency key: %w", err)
+	}
+	if !userExists {
+		return false, nil, false, false, nil
+	}
+	if !reqHashNS.Valid {
+		return true, nil, false, false, nil
+	}
+	if reqHashNS.String != reqHash {
+		s.logFor(ctx).Warn("idempotency key reused with different payload",
+			zap.String("user_id", userID),
+			zap.String("idempotency_key", key),
+		)
+		return true, errOutcome(422, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key was already used with a different request payload."), false, true, nil
+	}
+	if statusNS.String == "COMPLETED" && respStatusNS.Valid && respBodyNS.String != "" {
+		return true, &apiOutcome{status: int(respStatusNS.Int64), body: []byte(respBodyNS.String)}, false, true, nil
+	}
+	return true, nil, true, true, nil
+}
+
+// precheckReservation validates the request against current catalog/availability
+// without opening a transaction or writing anything. A nil outcome means the
+// request may be possible and should proceed to the transactional reserve path;
+// any non-nil outcome is a final response (404/400/409). Correctness is still
+// enforced inside reserve with conditional bucket updates.
+func (s *Service) precheckReservation(ctx context.Context, userID string, in *normalizedInput) (*apiOutcome, error) {
+	db := s.db.WithContext(ctx)
+	q, biz, err := s.buildReservationQuote(ctx, db, userID, in)
+	if err != nil || biz != nil {
+		return biz, err
+	}
+	if !q.availabilityOK {
+		s.logSoldOut(ctx, userID, in.EventID, q.totalQty, len(q.lines))
+		return errOutcome(409, "SOLD_OUT", "Not enough tickets remaining."), nil
+	}
+	return nil, nil
+}
+
+func (s *Service) logSoldOut(ctx context.Context, userID, eventID string, totalQty, lineItems int) {
+	s.logFor(ctx).Warn("booking rejected: sold out",
+		zap.String("user_id", userID),
+		zap.String("event_id", eventID),
+		zap.Int("requested_qty", totalQty),
+		zap.Int("line_items", lineItems),
+	)
 }
 
 // reserve runs Tx1: idempotency insert-or-read, then atomic event decrement +
@@ -266,66 +361,19 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 
 // reserveInventory validates the event/tiers, inserts the PENDING_PAYMENT
 // order, PENDING payment and HELD items, and allocates each item's quantity
-// from the event's inventory buckets (spreading concurrent bookings).
+// from the event×tier inventory buckets (spreading concurrent bookings).
 func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID string, in *normalizedInput) (*reservation, *apiOutcome, error) {
-	var ev models.Event
-	if err := tx.Where("id = ?", in.EventID).First(&ev).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			s.logFor(ctx).Warn("booking rejected: event not found",
-				zap.String("user_id", userID),
-				zap.String("event_id", in.EventID),
-			)
-			return nil, errOutcome(404, "EVENT_NOT_FOUND", "Event not found."), nil
-		}
-		return nil, nil, err
+	q, biz, err := s.buildReservationQuote(ctx, tx, userID, in)
+	if err != nil || biz != nil {
+		return nil, biz, err
 	}
 
-	ids := make([]string, len(in.Items))
-	for i, it := range in.Items {
-		ids[i] = it.TierID
-	}
-	var tiers []models.TicketTier
-	if err := tx.Where("id IN ?", ids).Find(&tiers).Error; err != nil {
-		return nil, nil, err
-	}
-	if len(tiers) != len(ids) {
-		s.logFor(ctx).Warn("booking rejected: tier not found",
-			zap.String("user_id", userID),
-			zap.String("event_id", in.EventID),
-		)
-		return nil, errOutcome(400, "INVALID_TIER", "One or more ticket tiers were not found."), nil
-	}
-	byID := make(map[string]models.TicketTier, len(tiers))
-	for _, t := range tiers {
-		byID[t.ID] = t
-	}
-
-	lines := make([]reservationLine, 0, len(in.Items))
-	total := 0
-	totalQty := 0
-	for _, it := range in.Items {
-		t := byID[it.TierID]
-		if it.Qty > t.MaxPerOrder {
-			s.logFor(ctx).Warn("booking rejected: quantity exceeds per-order limit",
-				zap.String("user_id", userID),
-				zap.String("event_id", in.EventID),
-				zap.String("tier_code", t.Code),
-				zap.String("tier_id", t.ID),
-				zap.Int("requested_qty", it.Qty),
-				zap.Int("max_per_order", t.MaxPerOrder),
-			)
-			return nil, errOutcome(400, "QUANTITY_LIMIT_EXCEEDED",
-				fmt.Sprintf("At most %d tickets per order for %s.", t.MaxPerOrder, t.Name)), nil
-		}
-		lines = append(lines, reservationLine{
-			TierID:         t.ID,
-			TierCode:       t.Code,
-			TierName:       t.Name,
-			Qty:            it.Qty,
-			UnitPriceCents: t.PriceCents,
-		})
-		total += it.Qty * t.PriceCents
-		totalQty += it.Qty
+	// In-transaction availability check before inserting order/payment/items.
+	// Under concurrent sell-out waves this avoids row inserts and rollback
+	// work for requests that cannot possibly be satisfied.
+	if !q.availabilityOK {
+		s.logSoldOut(ctx, userID, in.EventID, q.totalQty, len(q.lines))
+		return nil, errOutcome(409, "SOLD_OUT", "Not enough tickets remaining."), nil
 	}
 
 	// Expiry comes from the DB clock, never the Go process clock.
@@ -338,14 +386,14 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 	if err := tx.Exec(
 		`INSERT INTO orders (id, user_id, event_id, status, total_cents, currency, expires_at)
 		 VALUES (?, ?, ?, 'PENDING_PAYMENT', ?, 'USD', ?)`,
-		orderID, userID, in.EventID, total, expiresAt,
+		orderID, userID, in.EventID, q.total, expiresAt,
 	).Error; err != nil {
 		return nil, nil, err
 	}
 	if err := tx.Exec(
 		`INSERT INTO payments (id, order_id, amount_cents, currency, status, provider)
 		 VALUES (?, ?, ?, 'USD', 'PENDING', 'simulated')`,
-		uuid.NewString(), orderID, total,
+		uuid.NewString(), orderID, q.total,
 	).Error; err != nil {
 		return nil, nil, err
 	}
@@ -353,7 +401,7 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 	// Each line gets its own bucket allocation. If any line cannot be
 	// satisfied, the whole reservation transaction rolls back (no partial
 	// bucket decrements, order, payment or items).
-	for _, l := range lines {
+	for _, l := range q.lines {
 		itemID := uuid.NewString()
 		if err := tx.Exec(
 			`INSERT INTO order_items (id, order_id, tier_id, qty, unit_price_cents, status, expires_at)
@@ -362,14 +410,9 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 		).Error; err != nil {
 			return nil, nil, err
 		}
-		if err := s.allocateItemInventory(ctx, tx, ev.ID, l.TierID, itemID, l.Qty); err != nil {
+		if err := s.allocateItemInventory(ctx, tx, q.event.ID, l.TierID, itemID, l.Qty); err != nil {
 			if errors.Is(err, errSoldOut) {
-				s.logFor(ctx).Warn("booking rejected: sold out",
-					zap.String("user_id", userID),
-					zap.String("event_id", in.EventID),
-					zap.Int("requested_qty", totalQty),
-					zap.Int("line_items", len(lines)),
-				)
+				s.logSoldOut(ctx, userID, in.EventID, q.totalQty, len(q.lines))
 				return nil, errOutcome(409, "SOLD_OUT", "Not enough tickets remaining."), nil
 			}
 			return nil, nil, err
@@ -380,9 +423,155 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 		OrderID:    orderID,
 		UserID:     userID,
 		EventID:    in.EventID,
-		TotalCents: total,
+		TotalCents: q.total,
 		ExpiresAt:  expiresAt,
-		Lines:      lines,
+		Lines:      q.lines,
+	}, nil, nil
+}
+
+type reservationQuote struct {
+	event          models.Event
+	lines          []reservationLine
+	total          int
+	totalQty       int
+	availabilityOK bool
+}
+
+type quoteRow struct {
+	EventID       string         `gorm:"column:event_id"`
+	EventSlug     string         `gorm:"column:event_slug"`
+	EventName     string         `gorm:"column:event_name"`
+	EventVenue    string         `gorm:"column:event_venue"`
+	EventStartsAt time.Time      `gorm:"column:event_starts_at"`
+	EventTZ       string         `gorm:"column:event_timezone"`
+	EventCurrency string         `gorm:"column:event_currency"`
+	EventCreated  time.Time      `gorm:"column:event_created_at"`
+	EventUpdated  time.Time      `gorm:"column:event_updated_at"`
+	TierID        sql.NullString `gorm:"column:tier_id"`
+	TierCode      sql.NullString `gorm:"column:tier_code"`
+	TierName      sql.NullString `gorm:"column:tier_name"`
+	PriceCents    sql.NullInt64  `gorm:"column:price_cents"`
+	MaxPerOrder   sql.NullInt64  `gorm:"column:max_per_order"`
+	SortOrder     sql.NullInt64  `gorm:"column:sort_order"`
+	Capacity      sql.NullInt64  `gorm:"column:capacity"`
+	Remaining     int64          `gorm:"column:remaining"`
+}
+
+// buildReservationQuote validates the event, tiers and per-order quantity
+// limits and computes the server-side price total. In a single query it also
+// reads current per-tier availability (SUM of bucket remaining), so the
+// sold-out fast path is only two round trips total: user/idempotency + this
+// catalog/availability query.
+func (s *Service) buildReservationQuote(ctx context.Context, db *gorm.DB, userID string, in *normalizedInput) (*reservationQuote, *apiOutcome, error) {
+	ids := make([]string, len(in.Items))
+	for i, it := range in.Items {
+		ids[i] = it.TierID
+	}
+	var rows []quoteRow
+	if err := db.Raw(
+		`SELECT e.id AS event_id, e.slug AS event_slug, e.name AS event_name,
+		        e.venue AS event_venue, e.starts_at AS event_starts_at,
+		        e.timezone AS event_timezone, e.currency AS event_currency,
+		        e.created_at AS event_created_at, e.updated_at AS event_updated_at,
+		        t.id AS tier_id, t.code AS tier_code, t.name AS tier_name,
+		        t.price_cents, t.max_per_order, t.sort_order, t.capacity,
+		        COALESCE(b.remaining, 0)::bigint AS remaining
+		 FROM events e
+		 LEFT JOIN ticket_tiers t ON t.id IN ?
+		 LEFT JOIN (
+		   SELECT tier_id, SUM(remaining) AS remaining
+		   FROM inventory_buckets
+		   WHERE event_id = ?
+		   GROUP BY tier_id
+		 ) b ON b.tier_id = t.id
+		 WHERE e.id = ?`,
+		ids, in.EventID, in.EventID,
+	).Scan(&rows).Error; err != nil {
+		return nil, nil, err
+	}
+	if len(rows) == 0 || rows[0].EventID == "" {
+		s.logFor(ctx).Warn("booking rejected: event not found",
+			zap.String("user_id", userID),
+			zap.String("event_id", in.EventID),
+		)
+		return nil, errOutcome(404, "EVENT_NOT_FOUND", "Event not found."), nil
+	}
+
+	r0 := rows[0]
+	ev := models.Event{
+		ID:        r0.EventID,
+		Slug:      r0.EventSlug,
+		Name:      r0.EventName,
+		Venue:     r0.EventVenue,
+		StartsAt:  r0.EventStartsAt,
+		Timezone:  r0.EventTZ,
+		Currency:  r0.EventCurrency,
+		CreatedAt: r0.EventCreated,
+		UpdatedAt: r0.EventUpdated,
+	}
+	type tierInfo struct {
+		code, name string
+		price, max int
+		remaining  int64
+	}
+	tiers := make(map[string]tierInfo, len(ids))
+	for _, row := range rows {
+		if !row.TierID.Valid {
+			continue
+		}
+		tiers[row.TierID.String] = tierInfo{
+			code:      row.TierCode.String,
+			name:      row.TierName.String,
+			price:     int(row.PriceCents.Int64),
+			max:       int(row.MaxPerOrder.Int64),
+			remaining: row.Remaining,
+		}
+	}
+	if len(tiers) != len(ids) {
+		s.logFor(ctx).Warn("booking rejected: tier not found",
+			zap.String("user_id", userID),
+			zap.String("event_id", in.EventID),
+		)
+		return nil, errOutcome(400, "INVALID_TIER", "One or more ticket tiers were not found."), nil
+	}
+
+	lines := make([]reservationLine, 0, len(in.Items))
+	total := 0
+	totalQty := 0
+	availabilityOK := true
+	for _, it := range in.Items {
+		t := tiers[it.TierID]
+		if it.Qty > t.max {
+			s.logFor(ctx).Warn("booking rejected: quantity exceeds per-order limit",
+				zap.String("user_id", userID),
+				zap.String("event_id", in.EventID),
+				zap.String("tier_code", t.code),
+				zap.String("tier_id", it.TierID),
+				zap.Int("requested_qty", it.Qty),
+				zap.Int("max_per_order", t.max),
+			)
+			return nil, errOutcome(400, "QUANTITY_LIMIT_EXCEEDED",
+				fmt.Sprintf("At most %d tickets per order for %s.", t.max, t.name)), nil
+		}
+		if t.remaining < int64(it.Qty) {
+			availabilityOK = false
+		}
+		lines = append(lines, reservationLine{
+			TierID:         it.TierID,
+			TierCode:       t.code,
+			TierName:       t.name,
+			Qty:            it.Qty,
+			UnitPriceCents: t.price,
+		})
+		total += it.Qty * t.price
+		totalQty += it.Qty
+	}
+	return &reservationQuote{
+		event:          ev,
+		lines:          lines,
+		total:          total,
+		totalQty:       totalQty,
+		availabilityOK: availabilityOK,
 	}, nil, nil
 }
 

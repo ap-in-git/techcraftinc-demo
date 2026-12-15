@@ -23,6 +23,23 @@ var migrationsFS embed.FS
 // When a zap logger is supplied, SQL errors, slow queries and (at debug level)
 // individual SQL statements are logged through it.
 func Connect(databaseURL string, loggers ...*zap.Logger) (*gorm.DB, error) {
+	return ConnectWithPool(databaseURL, 25, 10, loggers...)
+}
+
+// ConnectWithPool opens a GORM Postgres connection with configurable
+// database/sql pool limits. Higher limits let concurrent read-only requests
+// (for example sold-out availability checks) proceed without queueing behind
+// a small pool.
+func ConnectWithPool(databaseURL string, maxOpen, maxIdle int, loggers ...*zap.Logger) (*gorm.DB, error) {
+	if maxOpen <= 0 {
+		maxOpen = 25
+	}
+	if maxIdle <= 0 || maxIdle > maxOpen {
+		maxIdle = maxOpen
+		if maxIdle > 10 && maxOpen > 10 {
+			maxIdle = 10
+		}
+	}
 	var gormLogger logger.Interface = logger.Default.LogMode(logger.Silent)
 	var appLog *zap.Logger
 	if len(loggers) > 0 && loggers[0] != nil {
@@ -42,8 +59,8 @@ func Connect(databaseURL string, loggers ...*zap.Logger) (*gorm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sql db: %w", err)
 	}
-	sqlDB.SetMaxOpenConns(25)
-	sqlDB.SetMaxIdleConns(10)
+	sqlDB.SetMaxOpenConns(maxOpen)
+	sqlDB.SetMaxIdleConns(maxIdle)
 	sqlDB.SetConnMaxLifetime(5 * time.Minute)
 
 	if err := sqlDB.Ping(); err != nil {
