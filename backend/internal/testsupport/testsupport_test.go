@@ -28,7 +28,7 @@ func TestHelpersAgainstTestDatabase(t *testing.T) {
 		t.Fatalf("SetEventCapacity: %v", err)
 	}
 	var remaining int
-	if err := db.Raw(`SELECT remaining FROM events WHERE id = ?`, seed.EventID).Scan(&remaining).Error; err != nil {
+	if err := db.Raw(`SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, seed.EventID).Scan(&remaining).Error; err != nil {
 		t.Fatalf("query remaining: %v", err)
 	}
 	if remaining != 3 {

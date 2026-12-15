@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -263,9 +264,9 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 	return outcome, res, false, nil
 }
 
-// reserveInventory validates the event/tiers, atomically decrements the
-// event's single remaining counter by the total requested quantity, then
-// inserts the PENDING_PAYMENT order, PENDING payment and HELD items.
+// reserveInventory validates the event/tiers, inserts the PENDING_PAYMENT
+// order, PENDING payment and HELD items, and allocates each item's quantity
+// from the event's inventory buckets (spreading concurrent bookings).
 func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID string, in *normalizedInput) (*reservation, *apiOutcome, error) {
 	var ev models.Event
 	if err := tx.Where("id = ?", in.EventID).First(&ev).Error; err != nil {
@@ -327,28 +328,6 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 		totalQty += it.Qty
 	}
 
-	// Atomic conditional decrement on the event's single inventory pool.
-	// The row lock is the mutex; CHECK (remaining >= 0) is the backstop.
-	// Zero rows affected => sold out/conflict and the whole tx rolls back.
-	upd := tx.Exec(
-		`UPDATE events
-		 SET remaining = remaining - ?, updated_at = now()
-		 WHERE id = ? AND remaining >= ?`,
-		totalQty, in.EventID, totalQty,
-	)
-	if upd.Error != nil {
-		return nil, nil, upd.Error
-	}
-	if upd.RowsAffected == 0 {
-		s.logFor(ctx).Warn("booking rejected: sold out",
-			zap.String("user_id", userID),
-			zap.String("event_id", in.EventID),
-			zap.Int("requested_qty", totalQty),
-			zap.Int("line_items", len(lines)),
-		)
-		return nil, errOutcome(409, "SOLD_OUT", "Not enough tickets remaining."), nil
-	}
-
 	// Expiry comes from the DB clock, never the Go process clock.
 	var expiresAt time.Time
 	if err := tx.Raw(`SELECT now() + ` + holdTTL).Scan(&expiresAt).Error; err != nil {
@@ -370,12 +349,29 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 	).Error; err != nil {
 		return nil, nil, err
 	}
+
+	// Each line gets its own bucket allocation. If any line cannot be
+	// satisfied, the whole reservation transaction rolls back (no partial
+	// bucket decrements, order, payment or items).
 	for _, l := range lines {
+		itemID := uuid.NewString()
 		if err := tx.Exec(
 			`INSERT INTO order_items (id, order_id, tier_id, qty, unit_price_cents, status, expires_at)
 			 VALUES (?, ?, ?, ?, ?, 'HELD', ?)`,
-			uuid.NewString(), orderID, l.TierID, l.Qty, l.UnitPriceCents, expiresAt,
+			itemID, orderID, l.TierID, l.Qty, l.UnitPriceCents, expiresAt,
 		).Error; err != nil {
+			return nil, nil, err
+		}
+		if err := s.allocateItemInventory(ctx, tx, ev.ID, itemID, l.Qty); err != nil {
+			if errors.Is(err, errSoldOut) {
+				s.logFor(ctx).Warn("booking rejected: sold out",
+					zap.String("user_id", userID),
+					zap.String("event_id", in.EventID),
+					zap.Int("requested_qty", totalQty),
+					zap.Int("line_items", len(lines)),
+				)
+				return nil, errOutcome(409, "SOLD_OUT", "Not enough tickets remaining."), nil
+			}
 			return nil, nil, err
 		}
 	}
@@ -806,46 +802,160 @@ func (s *Service) compensateExpiredPayment(ctx context.Context, order models.Ord
 	return out.status, out.body, nil
 }
 
-// releaseHeldItems performs an idempotent conditional release of every still
-// HELD item for an order and restores the owning event's inventory exactly
-// once per row. Rows already transitioned by another path (reaper or a
-// competing request) are skipped.
-func (s *Service) releaseHeldItems(tx *gorm.DB, orderID string) error {
-	type row struct {
-		ID      string
-		EventID string
-		Qty     int
-	}
-	var rows []row
+var errSoldOut = errors.New("sold out")
+
+// allocateItemInventory consumes qty units of event inventory for one
+// order_item. Fast path: take the whole qty from one bucket chosen at random
+// (spreads concurrent reservations across buckets, each attempt is a single
+// atomic conditional UPDATE). Fallback: if no single bucket has enough, split
+// the qty across buckets in canonical bucket_no order (deadlock-safe). All
+// decrements are recorded in booking_allocations so release/expiry restores
+// exactly the buckets that were consumed.
+func (s *Service) allocateItemInventory(ctx context.Context, tx *gorm.DB, eventID, orderItemID string, qty int) error {
+	var bucketIDs []string
 	if err := tx.Raw(
-		`SELECT oi.id, o.event_id, oi.qty
-		 FROM order_items oi
-		 JOIN orders o ON o.id = oi.order_id
-		 WHERE oi.order_id = ? AND oi.status = 'HELD'
-		 ORDER BY oi.id`,
-		orderID,
+		`SELECT id FROM inventory_buckets WHERE event_id = ? ORDER BY bucket_no`, eventID,
+	).Scan(&bucketIDs).Error; err != nil {
+		return err
+	}
+	if len(bucketIDs) == 0 {
+		return errSoldOut
+	}
+
+	// Fast path: single-bucket atomic take, random start bucket to spread load.
+	start := rand.IntN(len(bucketIDs))
+	for k := 0; k < len(bucketIDs); k++ {
+		bucketID := bucketIDs[(start+k)%len(bucketIDs)]
+		upd := tx.Exec(
+			`UPDATE inventory_buckets
+			 SET remaining = remaining - ?, updated_at = now()
+			 WHERE id = ? AND remaining >= ?`,
+			qty, bucketID, qty,
+		)
+		if upd.Error != nil {
+			return upd.Error
+		}
+		if upd.RowsAffected == 1 {
+			if err := tx.Exec(
+				`INSERT INTO booking_allocations (order_item_id, bucket_id, qty) VALUES (?, ?, ?)`,
+				orderItemID, bucketID, qty,
+			).Error; err != nil {
+				return err
+			}
+			return nil
+		}
+	}
+
+	// Fallback: split across buckets in canonical order.
+	need := qty
+	for attempt := 0; attempt < 5 && need > 0; attempt++ {
+		progressed := false
+		for _, bucketID := range bucketIDs {
+			if need <= 0 {
+				break
+			}
+			var rem int
+			if err := tx.Raw(`SELECT remaining FROM inventory_buckets WHERE id = ?`, bucketID).Scan(&rem).Error; err != nil {
+				return err
+			}
+			if rem <= 0 {
+				continue
+			}
+			take := need
+			if rem < take {
+				take = rem
+			}
+			upd := tx.Exec(
+				`UPDATE inventory_buckets
+				 SET remaining = remaining - ?, updated_at = now()
+				 WHERE id = ? AND remaining >= ?`,
+				take, bucketID, take,
+			)
+			if upd.Error != nil {
+				return upd.Error
+			}
+			if upd.RowsAffected == 1 {
+				if err := tx.Exec(
+					`INSERT INTO booking_allocations (order_item_id, bucket_id, qty) VALUES (?, ?, ?)
+					 ON CONFLICT (order_item_id, bucket_id) DO UPDATE
+					 SET qty = booking_allocations.qty + EXCLUDED.qty`,
+					orderItemID, bucketID, take,
+				).Error; err != nil {
+					return err
+				}
+				need -= take
+				progressed = true
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	if need > 0 {
+		return errSoldOut
+	}
+	return nil
+}
+
+// restoreAllocationsForItems returns bucket inventory for a set of released or
+// expired order items. Buckets are updated in (event_id, bucket_no) order to
+// keep concurrent releases deadlock-free. Callers ensure each item transitions
+// out of HELD exactly once, so inventory is restored exactly once.
+func restoreAllocationsForItems(tx *gorm.DB, itemIDs []string) error {
+	if len(itemIDs) == 0 {
+		return nil
+	}
+	type alloc struct {
+		BucketID string
+		Qty      int
+	}
+	var rows []alloc
+	if err := tx.Raw(
+		`SELECT ba.bucket_id, ba.qty
+		 FROM booking_allocations ba
+		 JOIN inventory_buckets ib ON ib.id = ba.bucket_id
+		 WHERE ba.order_item_id IN ?
+		 ORDER BY ib.event_id, ib.bucket_no, ib.id, ba.order_item_id`,
+		itemIDs,
 	).Scan(&rows).Error; err != nil {
 		return err
 	}
 	for _, r := range rows {
-		upd := tx.Exec(
-			`UPDATE order_items
-			 SET status = CASE WHEN expires_at <= now() THEN 'EXPIRED' ELSE 'RELEASED' END, updated_at = now()
-			 WHERE id = ? AND status = 'HELD'`, r.ID)
-		if upd.Error != nil {
-			return upd.Error
-		}
-		// Only the winning transition restores inventory — exactly once.
-		if upd.RowsAffected == 1 {
-			if err := tx.Exec(
-				`UPDATE events SET remaining = remaining + ?, updated_at = now() WHERE id = ?`,
-				r.Qty, r.EventID,
-			).Error; err != nil {
-				return err
-			}
+		if err := tx.Exec(
+			`UPDATE inventory_buckets SET remaining = remaining + ?, updated_at = now() WHERE id = ?`,
+			r.Qty, r.BucketID,
+		).Error; err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// releaseHeldItems performs an idempotent conditional release of every still
+// HELD item for an order and restores the buckets each item allocated exactly
+// once. Rows already transitioned by another path (reaper or a competing
+// request) are skipped.
+func (s *Service) releaseHeldItems(tx *gorm.DB, orderID string) error {
+	var itemIDs []string
+	if err := tx.Raw(
+		`SELECT id FROM order_items WHERE order_id = ? AND status = 'HELD' ORDER BY id`, orderID,
+	).Scan(&itemIDs).Error; err != nil {
+		return err
+	}
+	released := make([]string, 0, len(itemIDs))
+	for _, itemID := range itemIDs {
+		upd := tx.Exec(
+			`UPDATE order_items
+			 SET status = CASE WHEN expires_at <= now() THEN 'EXPIRED' ELSE 'RELEASED' END, updated_at = now()
+			 WHERE id = ? AND status = 'HELD'`, itemID)
+		if upd.Error != nil {
+			return upd.Error
+		}
+		if upd.RowsAffected == 1 {
+			released = append(released, itemID)
+		}
+	}
+	return restoreAllocationsForItems(tx, released)
 }
 
 func completeIdempotency(tx *gorm.DB, userID, key string, status int, body []byte) error {

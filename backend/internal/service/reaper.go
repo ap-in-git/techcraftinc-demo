@@ -11,7 +11,7 @@ import (
 )
 
 // ExpireHoldsOnce claims a batch of expired HELD items with SKIP LOCKED,
-// transitions each to EXPIRED and restores inventory exactly once. If an order
+// transitions each to EXPIRED and restores its bucket allocations exactly once. If an order
 // has no HELD items left and is still PENDING_PAYMENT, it becomes EXPIRED, a
 // PENDING payment is VOIDED, any stale IN_PROGRESS idempotency snapshot is
 // completed with a 410, and an order.expired event is written to the outbox.
@@ -24,17 +24,14 @@ func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
 		type holdRow struct {
 			ID      string
 			OrderID string
-			EventID string
-			Qty     int
 		}
 		var rows []holdRow
 		if err := tx.Raw(
-			`SELECT oi.id, oi.order_id, o.event_id, oi.qty
-			 FROM order_items oi
-			 JOIN orders o ON o.id = oi.order_id
-			 WHERE oi.status = 'HELD' AND oi.expires_at <= now()
-			 ORDER BY oi.expires_at, oi.id
-			 FOR UPDATE OF oi SKIP LOCKED
+			`SELECT id, order_id
+			 FROM order_items
+			 WHERE status = 'HELD' AND expires_at <= now()
+			 ORDER BY expires_at, id
+			 FOR UPDATE SKIP LOCKED
 			 LIMIT 100`,
 		).Scan(&rows).Error; err != nil {
 			return err
@@ -44,6 +41,7 @@ func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
 		}
 
 		affectedOrders := make(map[string]struct{})
+		expiredItems := make([]string, 0, len(rows))
 		for _, r := range rows {
 			upd := tx.Exec(
 				`UPDATE order_items
@@ -56,15 +54,14 @@ func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
 			}
 			// Only the winning transition restores inventory — idempotent.
 			if upd.RowsAffected == 1 {
-				if err := tx.Exec(
-					`UPDATE events SET remaining = remaining + ?, updated_at = now() WHERE id = ?`,
-					r.Qty, r.EventID,
-				).Error; err != nil {
-					return err
-				}
+				expiredItems = append(expiredItems, r.ID)
 				expired++
 				affectedOrders[r.OrderID] = struct{}{}
 			}
+		}
+		// Restore the buckets allocated to each expired item, exactly once.
+		if err := restoreAllocationsForItems(tx, expiredItems); err != nil {
+			return err
 		}
 
 		for orderID := range affectedOrders {

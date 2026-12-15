@@ -99,9 +99,14 @@ func TestReaperExpiresHoldsIdempotently(t *testing.T) {
 	          VALUES (?, ?, ?, 2, 1000, 'HELD', now() - interval '1 minute')`, itemID, orderID, svcGAID)
 	mustExec(`INSERT INTO idempotency_keys (user_id, key, request_hash, status, order_id)
 	          VALUES (?, 'expire-key', 'hash', 'IN_PROGRESS', ?)`, svcUserAva, orderID)
-	mustExec(`UPDATE events SET remaining = remaining - 2 WHERE id = ?`, svcEventID)
+	var bucketID string
+	if err := svcDB.Raw(`SELECT id FROM inventory_buckets WHERE event_id = ? ORDER BY bucket_no LIMIT 1`, svcEventID).Scan(&bucketID).Error; err != nil {
+		t.Fatalf("pick bucket: %v", err)
+	}
+	mustExec(`INSERT INTO booking_allocations (order_item_id, bucket_id, qty) VALUES (?, ?, 2)`, itemID, bucketID)
+	mustExec(`UPDATE inventory_buckets SET remaining = remaining - 2 WHERE id = ?`, bucketID)
 
-	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 648 {
+	if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 648 {
 		t.Fatalf("pre-reaper remaining = %d, want 648", got)
 	}
 
@@ -113,7 +118,7 @@ func TestReaperExpiresHoldsIdempotently(t *testing.T) {
 	if expired != 1 {
 		t.Fatalf("expired line items = %d, want 1", expired)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+	if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 650 {
 		t.Fatalf("remaining after reaper = %d, want 650", got)
 	}
 	if got := svcScalar(t, `SELECT count(*) FROM order_items WHERE id = ? AND status = 'EXPIRED'`, itemID); got != 1 {
@@ -141,7 +146,7 @@ func TestReaperExpiresHoldsIdempotently(t *testing.T) {
 	if expired != 0 {
 		t.Fatalf("second run expired line items = %d, want 0", expired)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+	if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 650 {
 		t.Fatalf("remaining after second reaper run = %d, want 650", got)
 	}
 	requireInvariant(t)
@@ -194,7 +199,7 @@ func TestHoldExpiryDuringChargeCompensates(t *testing.T) {
 	if env.Error.Code != "HOLD_EXPIRED" {
 		t.Fatalf("error code = %q, want HOLD_EXPIRED", env.Error.Code)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+	if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 650 {
 		t.Fatalf("remaining = %d, want 650", got)
 	}
 	if got := svcScalar(t, `SELECT count(*) FROM orders WHERE status = 'EXPIRED'`); got != 1 {
@@ -240,7 +245,7 @@ func TestHoldExpiryDuringChargeCompensates(t *testing.T) {
 	if got := svcScalar(t, `SELECT count(*) FROM orders`); got != 1 {
 		t.Fatalf("orders after replay = %d, want 1", got)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+	if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 650 {
 		t.Fatalf("remaining after replay = %d, want 650", got)
 	}
 	requireInvariant(t)
@@ -293,7 +298,7 @@ func TestPayBookingAfterHoldExpired(t *testing.T) {
 	if got := svcScalar(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.expired'`); got != 1 {
 		t.Fatalf("order.expired events = %d, want 1", got)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+	if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 650 {
 		t.Fatalf("remaining = %d, want 650", got)
 	}
 	requireInvariant(t)
@@ -392,7 +397,7 @@ func TestConcurrentPaymentsSingleCharge(t *testing.T) {
 		if got := svcScalar(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.payment_failed'`); got != 0 {
 			t.Fatalf("order.payment_failed events = %d, want 0", got)
 		}
-		if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 649 {
+		if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 649 {
 			t.Fatalf("remaining = %d, want 649", got)
 		}
 	case "PAYMENT_FAILED":
@@ -408,7 +413,7 @@ func TestConcurrentPaymentsSingleCharge(t *testing.T) {
 		if got := svcScalar(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.paid'`); got != 0 {
 			t.Fatalf("order.paid events = %d, want 0", got)
 		}
-		if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+		if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 650 {
 			t.Fatalf("remaining = %d, want 650", got)
 		}
 	}
@@ -450,7 +455,7 @@ func TestServiceValidationLeavesNoState(t *testing.T) {
 	if got := svcScalar(t, `SELECT count(*) FROM idempotency_keys`); got != 0 {
 		t.Fatalf("idempotency keys = %d, want 0", got)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+	if got := svcScalar(t, `SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID); got != 650 {
 		t.Fatalf("remaining = %d, want 650", got)
 	}
 

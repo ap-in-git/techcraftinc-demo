@@ -169,7 +169,7 @@ func scalarInt(t *testing.T, query string, args ...any) int64 {
 
 func remaining(t *testing.T) int {
 	t.Helper()
-	return int(scalarInt(t, `SELECT remaining FROM events WHERE id = ?`, eventID))
+	return int(scalarInt(t, `SELECT COALESCE(SUM(remaining), 0)::bigint FROM inventory_buckets WHERE event_id = ?`, eventID))
 }
 
 func assertInvariant(t *testing.T) {
@@ -745,6 +745,77 @@ func TestPaymentFailureReleasesInventoryAndReplays(t *testing.T) {
 	}
 	if got := remaining(t); got != 3 {
 		t.Fatalf("remaining after successful payment = %d, want 3", got)
+	}
+	assertInvariant(t)
+}
+
+// Bucket allocation: an item larger than any single bucket must split across
+// buckets; decline/release restores exactly those buckets and the invariant
+// view stays empty.
+func TestBucketSplitAndRestore(t *testing.T) {
+	resetDB(t)
+	if err := testsupport.SetEventCapacity(testDB, 4); err != nil {
+		t.Fatalf("set event capacity: %v", err)
+	}
+
+	// 4 buckets of 1 each; a qty-2 reservation cannot fit one bucket.
+	var bucketCount int64
+	if err := testDB.Raw(`SELECT count(*) FROM inventory_buckets WHERE event_id = ?`, eventID).Scan(&bucketCount).Error; err != nil {
+		t.Fatalf("count buckets: %v", err)
+	}
+	if bucketCount != 4 {
+		t.Fatalf("buckets = %d, want 4", bucketCount)
+	}
+
+	body := bookingBody(eventID, item{TierID: gaTierID, Qty: 2})
+	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "bucket-split-key", body)
+	if status != http.StatusCreated {
+		t.Fatalf("reserve status=%d body=%s", status, respBody)
+	}
+	var booking service.BookingResponse
+	if err := json.Unmarshal(respBody, &booking); err != nil {
+		t.Fatalf("decode reservation: %v", err)
+	}
+
+	var allocAgg struct {
+		AllocRows int64
+		AllocQty  int64
+	}
+	if err := testDB.Raw(`SELECT count(*) AS alloc_rows, COALESCE(SUM(ba.qty),0) AS alloc_qty
+		FROM booking_allocations ba
+		JOIN order_items oi ON oi.id = ba.order_item_id
+		WHERE oi.order_id = ?`, booking.ID).Scan(&allocAgg).Error; err != nil {
+		t.Fatalf("allocation query: %v", err)
+	}
+	if allocAgg.AllocRows != 2 || allocAgg.AllocQty != 2 {
+		t.Fatalf("allocations rows/qty = %d/%d, want 2/2 (split across two buckets)", allocAgg.AllocRows, allocAgg.AllocQty)
+	}
+	if got := remaining(t); got != 2 {
+		t.Fatalf("bucket remaining after split reserve = %d, want 2", got)
+	}
+	var minBucketRemaining int
+	if err := testDB.Raw(`SELECT MIN(remaining) FROM inventory_buckets WHERE event_id = ?`, eventID).Scan(&minBucketRemaining).Error; err != nil {
+		t.Fatalf("min bucket remaining: %v", err)
+	}
+	if minBucketRemaining != 0 {
+		t.Fatalf("expected at least one drained bucket (remaining 0), min=%d", minBucketRemaining)
+	}
+	assertInvariant(t)
+
+	// Decline releases the split allocations back to their exact buckets.
+	status, respBody = payBooking(t, userAva, booking.ID, "fail")
+	if status != http.StatusPaymentRequired {
+		t.Fatalf("payment status=%d body=%s", status, respBody)
+	}
+	if got := remaining(t); got != 4 {
+		t.Fatalf("bucket remaining after release = %d, want 4", got)
+	}
+	var allFull int64
+	if err := testDB.Raw(`SELECT count(*) FROM inventory_buckets WHERE event_id = ? AND remaining = capacity`, eventID).Scan(&allFull).Error; err != nil {
+		t.Fatalf("bucket state: %v", err)
+	}
+	if allFull != 4 {
+		t.Fatalf("buckets restored to capacity = %d/4", allFull)
 	}
 	assertInvariant(t)
 }

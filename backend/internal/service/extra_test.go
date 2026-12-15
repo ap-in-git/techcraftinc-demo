@@ -147,8 +147,15 @@ func TestRunReaperProcessesAndStops(t *testing.T) {
 		itemID, orderID, svcGAID).Error; err != nil {
 		t.Fatalf("insert item: %v", err)
 	}
-	if err := svcDB.Exec(`UPDATE events SET remaining = remaining - 1 WHERE id = ?`, svcEventID).Error; err != nil {
-		t.Fatalf("decrement: %v", err)
+	var bucketID string
+	if err := svcDB.Raw(`SELECT id FROM inventory_buckets WHERE event_id = ? ORDER BY bucket_no LIMIT 1`, svcEventID).Scan(&bucketID).Error; err != nil {
+		t.Fatalf("pick bucket: %v", err)
+	}
+	if err := svcDB.Exec(`INSERT INTO booking_allocations (order_item_id, bucket_id, qty) VALUES (?, ?, 1)`, itemID, bucketID).Error; err != nil {
+		t.Fatalf("insert allocation: %v", err)
+	}
+	if err := svcDB.Exec(`UPDATE inventory_buckets SET remaining = remaining - 1 WHERE id = ?`, bucketID).Error; err != nil {
+		t.Fatalf("decrement bucket: %v", err)
 	}
 
 	core, obs := observer.New(zapcore.DebugLevel)
@@ -177,7 +184,7 @@ func TestRunReaperProcessesAndStops(t *testing.T) {
 	}
 
 	var remaining int
-	if err := svcDB.Raw(`SELECT remaining FROM events WHERE id = ?`, svcEventID).Scan(&remaining).Error; err != nil {
+	if err := svcDB.Raw(`SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, svcEventID).Scan(&remaining).Error; err != nil {
 		t.Fatalf("query remaining: %v", err)
 	}
 	if remaining != 650 {

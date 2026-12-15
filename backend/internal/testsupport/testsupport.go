@@ -61,13 +61,39 @@ func CreateUser(db *gorm.DB, name string) (string, error) {
 	return id, nil
 }
 
-// SetEventCapacity sets the seeded event's capacity and remaining count
-// (used by tests to create small contention pools).
+// SetEventCapacity sets the seeded event's capacity and rebuilds its 4
+// inventory buckets (used by tests to create small contention pools). Call on
+// a freshly reset DB (no active allocations for the seeded event).
 func SetEventCapacity(db *gorm.DB, capacity int) error {
-	return db.Exec(
-		`UPDATE events SET capacity = ?, remaining = ? WHERE id = ?`,
-		capacity, capacity, seed.EventID,
-	).Error
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`DELETE FROM booking_allocations WHERE bucket_id IN (SELECT id FROM inventory_buckets WHERE event_id = ?)`, seed.EventID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`DELETE FROM inventory_buckets WHERE event_id = ?`, seed.EventID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE events SET capacity = ? WHERE id = ?`, capacity, seed.EventID).Error; err != nil {
+			return err
+		}
+		base := capacity / 4
+		rem := capacity % 4
+		for i := 0; i < 4; i++ {
+			cap := base
+			if i < rem {
+				cap++
+			}
+			if cap <= 0 {
+				continue
+			}
+			if err := tx.Exec(
+				`INSERT INTO inventory_buckets (event_id, bucket_no, capacity, remaining) VALUES (?, ?, ?, ?)`,
+				seed.EventID, i, cap, cap,
+			).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // InvariantViolations returns the number of rows in event_invariant_violations.

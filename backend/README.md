@@ -6,7 +6,7 @@ Backend for the concert ticket booking take-home. PostgreSQL runs in a local **p
 
 - Go 1.25, [Gin](https://github.com/gin-gonic/gin) (HTTP), [GORM](https://gorm.io) (database driver)
 - PostgreSQL 16 in podman (`techcraft-postgres`, host port `5433`)
-- Inventory (`capacity`, `remaining`) lives on `events`; ticket tiers are global pricing/limits (no `event_id`, unique `code`) — migrations `001_init.sql` + `002_drop_tier_event_id.sql` + `003_move_capacity_to_events.sql`
+- Inventory is bucketed: `events.capacity` is the immutable total, `inventory_buckets` holds 4 sub-buckets per event (source of truth for `remaining`), and `booking_allocations` records which bucket(s) each order item consumed — migrations `001`–`005`. Ticket tiers are global pricing/limits (no `event_id`, unique `code`).
 - Structured logging with [zap](https://github.com/uber-go/zap) + rotating files (lumberjack)
 - No auth — mocked users via `X-User-Id`
 
@@ -134,30 +134,37 @@ Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
 
 ### Reserve — `POST /api/bookings`
 
-1. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Then validate the event/tiers and run one atomic conditional decrement on the event's single inventory pool for the total requested quantity across tiers:
-   ```sql
-   UPDATE events
-   SET remaining = remaining - $totalQty, updated_at = now()
-   WHERE id = $eventID AND remaining >= $totalQty;
-   ```
-   Insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and `order_items` (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). In the same transaction build the `201 PENDING_PAYMENT` response (with `paymentUrl`) and store it as the idempotency snapshot. Commit — row locks are released. **No payment is charged here.**
+1. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Then validate the event/tiers and insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and one `order_items` row per tier (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). For each item, allocate its `qty` from the event's 4 `inventory_buckets`:
+   - **Fast path:** pick a random bucket and atomically take the whole qty:
+     ```sql
+     UPDATE inventory_buckets
+     SET remaining = remaining - $qty, updated_at = now()
+     WHERE id = $bucketID AND remaining >= $qty;
+     ```
+   - **Fallback:** if no single bucket has enough, split across buckets in canonical `bucket_no` order (still atomic conditional updates). Record every take in `booking_allocations(order_item_id, bucket_id, qty)`.
+   - If any item cannot be satisfied, the whole transaction rolls back (`409 SOLD_OUT`) — no partial decrements.
+
+   In the same transaction build the `201 PENDING_PAYMENT` response (with `paymentUrl`) and store it as the idempotency snapshot. Commit — row locks are released. **No payment is charged here.**
 
 ### Pay — `POST /api/bookings/:id/payment`
 
 2. **Validate + claim**: load the booking, require `X-User-Id` = owner (`403` otherwise), reject terminal states (already `PAID` → `200`, `PAYMENT_FAILED` → `402`, `EXPIRED` → `410`, `CANCELLED` → `409`). Atomically claim the single payment row `PENDING → PROCESSING` and verify the hold is unexpired; if the hold already elapsed, roll back the claim, release the reservation without charging (`payments VOIDED`, order/items `EXPIRED`, inventory restored) and return `410`. Losing concurrent payment requests poll for the winner's outcome (`409 PAYMENT_IN_PROGRESS` after 1.5s).
 3. **Charge outside the transaction** (simulated, provider ref = `sim_<orderId>`, idempotent per order).
 4. **Success — Tx2 confirm**: conditional `HELD → CONFIRMED` only while `expires_at > now()`; if all lines transition, mark order `PAID` + `paid_at`, payment `PROCESSING → SUCCEEDED` + `provider_ref`, write `order.paid` outbox, commit → `200 BookingResponse`.
-5. **Decline**: release `HELD → RELEASED` (`events.remaining += qty` once per winning conditional transition), order `PAYMENT_FAILED`, payment `PROCESSING → FAILED` + `failure_reason`, outbox `order.payment_failed`, commit → `402`.
-6. **Expiry race after charge** (hold expired before confirm): items `EXPIRED` with inventory restored, order `EXPIRED`, payment `PROCESSING → REFUNDED`, outbox `payment.refunded` + `order.expired`, commit → `410`.
-7. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE OF oi SKIP LOCKED`, conditional `HELD → EXPIRED`, restores the owning event's `remaining` once, expires orders with no `HELD` lines left, voids `PENDING` payments / refunds `PROCESSING` payments, and completes stale `IN_PROGRESS` idempotency keys as `410`.
+5. **Decline**: release `HELD → RELEASED` (`booking_allocations` restored into their exact buckets once per winning conditional transition), order `PAYMENT_FAILED`, payment `PROCESSING → FAILED` + `failure_reason`, outbox `order.payment_failed`, commit → `402`.
+6. **Expiry race after charge** (hold expired before confirm): items `EXPIRED` with bucket allocations restored, order `EXPIRED`, payment `PROCESSING → REFUNDED`, outbox `payment.refunded` + `order.expired`, commit → `410`.
+7. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE SKIP LOCKED`, conditional `HELD → EXPIRED`, restores each item's bucket allocations once (ordered by `event_id, bucket_no` to avoid deadlocks), expires orders with no `HELD` lines left, voids `PENDING` payments / refunds `PROCESSING` payments, and completes stale `IN_PROGRESS` idempotency keys as `410`.
 
 Invariant checked in tests after every scenario:
 
 ```
-events.remaining = events.capacity − SUM(qty of that event's order_items WHERE status IN ('HELD','CONFIRMED'))
+SUM(inventory_buckets.capacity)  = events.capacity
+SUM(inventory_buckets.remaining) = events.capacity − SUM(active order_items.qty, status HELD/CONFIRMED)
+SUM(inventory_buckets.remaining) = SUM(inventory_buckets.capacity) − SUM(active booking_allocations.qty)
+SUM(active order_items.qty)      = SUM(active booking_allocations.qty)
 ```
 
-`SELECT * FROM event_invariant_violations` must return zero rows.
+`SELECT * FROM event_invariant_violations` must return zero rows. Each bucket also has `CHECK (remaining >= 0)` and `CHECK (remaining <= capacity)`; `events` has `CHECK (capacity > 0)`. New events automatically get 4 buckets via the `events_create_buckets` trigger (capacity split evenly, remainder to the first buckets).
 
 ## Logging & request tracing
 
@@ -227,7 +234,8 @@ Coverage includes:
 - Concurrent duplicate creation requests with one key → one reservation
 - **No oversell under 40 concurrent reserve requests for 10 tickets** → exactly 10 `201`, 30 `409 SOLD_OUT`, remaining `0`, invariant clean
 - No oversell when quantity > 1 (6 requests × qty 2 against capacity 5 → 2 succeed, remaining 1)
-- Multi-tier reserve + pay + atomic rollback when total qty exceeds the event remaining pool
+- Multi-tier reserve + pay + atomic rollback when total qty exceeds the event bucket pool
+- Bucket split fallback (qty larger than any single bucket splits across buckets; decline restores exact buckets)
 - Payment decline releases inventory, replays `402` on the failed booking, fresh reservation succeeds
 - Concurrent payment attempts for one booking → exactly one provider charge, one consistent final state
 - Hold elapsed before payment → `410` + `VOIDED` without charging; hold expiry during charge → `410` + `REFUNDED`
@@ -250,9 +258,10 @@ backend/
     migrations/002_drop_tier_event_id.sql
     migrations/003_move_capacity_to_events.sql
     migrations/004_payment_processing_status.sql
+    migrations/005_bucketing.sql
   internal/seed/                  # Go/GORM seeding logic + fixed seed IDs
   internal/models/                # GORM models mapped to the schema
-  internal/service/               # booking tx, idempotency, payment sim, reaper, catalog
+  internal/service/               # booking tx, bucket allocation, idempotency, payment sim, reaper, catalog
   internal/api/                   # Gin router + handlers + request-ID/zap middleware + tests
   internal/testsupport/           # test DB helpers
   scripts/db-up.sh                # podman Postgres setup

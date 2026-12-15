@@ -58,18 +58,29 @@ func TestApplyIsIdempotentAndResetRestoresBaseline(t *testing.T) {
 
 	// Verify the seeded values: event owns capacity/remaining, tiers own pricing.
 	var ev struct {
-		StartsAt  time.Time
-		Capacity  int
-		Remaining int
+		StartsAt time.Time
+		Capacity int
 	}
-	if err := seedDB.Raw(`SELECT starts_at, capacity, remaining FROM events WHERE id = ?`, seed.EventID).Scan(&ev).Error; err != nil {
+	if err := seedDB.Raw(`SELECT starts_at, capacity FROM events WHERE id = ?`, seed.EventID).Scan(&ev).Error; err != nil {
 		t.Fatalf("query event: %v", err)
 	}
 	if !ev.StartsAt.UTC().Equal(time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC)) {
 		t.Fatalf("starts_at = %s, want 2026-07-18T23:30:00Z", ev.StartsAt.UTC())
 	}
-	if ev.Capacity != 650 || ev.Remaining != 650 {
-		t.Fatalf("event capacity/remaining = %d/%d, want 650/650", ev.Capacity, ev.Remaining)
+	if ev.Capacity != 650 {
+		t.Fatalf("event capacity = %d, want 650", ev.Capacity)
+	}
+	var bucketAgg struct {
+		Count     int
+		Capacity  int
+		Remaining int
+	}
+	if err := seedDB.Raw(`SELECT count(*) AS count, COALESCE(SUM(capacity),0) AS capacity, COALESCE(SUM(remaining),0) AS remaining
+		FROM inventory_buckets WHERE event_id = ?`, seed.EventID).Scan(&bucketAgg).Error; err != nil {
+		t.Fatalf("query buckets: %v", err)
+	}
+	if bucketAgg.Count != 4 || bucketAgg.Capacity != 650 || bucketAgg.Remaining != 650 {
+		t.Fatalf("buckets count/capacity/remaining = %d/%d/%d, want 4/650/650", bucketAgg.Count, bucketAgg.Capacity, bucketAgg.Remaining)
 	}
 	var tiers []struct {
 		Code        string

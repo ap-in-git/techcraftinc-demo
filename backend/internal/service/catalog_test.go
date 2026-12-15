@@ -23,21 +23,22 @@ func (l *countingLogger) Trace(ctx context.Context, begin time.Time, fc func() (
 	}
 }
 
-// ListEvents must load events and the global ticket tiers in two SELECTs
-// regardless of how many events exist, and every event carries the same tiers
-// while inventory counters live on the event itself.
+// ListEvents must load events, global ticket tiers and bucket availability in
+// three SELECTs regardless of how many events exist; every event carries the
+// same tiers while inventory lives in its buckets.
 func TestListEventsBatchesTierQueries(t *testing.T) {
 	resetSvcDB(t)
 
 	// Two extra events; ticket tiers are global and not tied to an event.
-	if err := svcDB.Exec(`INSERT INTO events (id, slug, name, venue, starts_at, timezone, currency, capacity, remaining)
+	if err := svcDB.Exec(`INSERT INTO events (id, slug, name, venue, starts_at, timezone, currency, capacity)
 		VALUES
-		  ('40000000-0000-4000-8000-000000000002', 'second-show', 'Second Show', 'Harbor Hall', '2026-08-01T20:00:00Z', 'UTC', 'USD', 100, 100),
-		  ('40000000-0000-4000-8000-000000000003', 'third-show', 'Third Show', 'Arena Two', '2026-09-01T20:00:00Z', 'UTC', 'USD', 50, 0)`).Error; err != nil {
+		  ('40000000-0000-4000-8000-000000000002', 'second-show', 'Second Show', 'Harbor Hall', '2026-08-01T20:00:00Z', 'UTC', 'USD', 100),
+		  ('40000000-0000-4000-8000-000000000003', 'third-show', 'Third Show', 'Arena Two', '2026-09-01T20:00:00Z', 'UTC', 'USD', 50)`).Error; err != nil {
 		t.Fatalf("insert extra events: %v", err)
 	}
-	if err := svcDB.Exec(`UPDATE events SET remaining = 0 WHERE id = ?`, svcEventID).Error; err != nil {
-		t.Fatalf("sold out seed event: %v", err)
+	// Sell out the seed event and third event by draining their buckets.
+	if err := svcDB.Exec(`UPDATE inventory_buckets SET remaining = 0 WHERE event_id IN (?, '40000000-0000-4000-8000-000000000003')`, svcEventID).Error; err != nil {
+		t.Fatalf("drain buckets: %v", err)
 	}
 
 	cl := &countingLogger{Interface: logger.Default.LogMode(logger.Silent)}
@@ -50,8 +51,8 @@ func TestListEventsBatchesTierQueries(t *testing.T) {
 	if len(events) != 3 {
 		t.Fatalf("events = %d, want 3", len(events))
 	}
-	if cl.selects != 2 {
-		t.Fatalf("ListEvents issued %d SELECT queries, want 2 (events + tiers)", cl.selects)
+	if cl.selects != 3 {
+		t.Fatalf("ListEvents issued %d SELECT queries, want 3 (events + tiers + bucket sums)", cl.selects)
 	}
 
 	// Ordered by starts_at.

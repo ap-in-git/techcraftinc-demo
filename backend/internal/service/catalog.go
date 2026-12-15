@@ -25,9 +25,9 @@ func (s *Service) GetEvent(ctx context.Context, eventID string) (*EventView, err
 	return s.eventView(db, ev)
 }
 
-// ListEvents returns all events with their tiers in two queries total:
-// one SELECT for events and one SELECT for the global ticket tiers (tiers are
-// no longer tied to an event, so every event shares the same tier set).
+// ListEvents returns all events with their tiers and aggregated bucket
+// availability in three queries total (events, global tiers, bucket sums),
+// avoiding per-event N+1 queries.
 func (s *Service) ListEvents(ctx context.Context) ([]EventView, error) {
 	db := s.db.WithContext(ctx)
 	var events []models.Event
@@ -43,9 +43,25 @@ func (s *Service) ListEvents(ctx context.Context) ([]EventView, error) {
 		return nil, err
 	}
 
+	// Remaining inventory is the sum of the event's buckets.
+	var sums []struct {
+		EventID   string
+		Remaining int
+	}
+	if err := db.Raw(
+		`SELECT event_id, COALESCE(SUM(remaining), 0)::integer AS remaining
+		 FROM inventory_buckets GROUP BY event_id`,
+	).Scan(&sums).Error; err != nil {
+		return nil, err
+	}
+	remainingByEvent := make(map[string]int, len(sums))
+	for _, row := range sums {
+		remainingByEvent[row.EventID] = row.Remaining
+	}
+
 	out := make([]EventView, 0, len(events))
 	for _, ev := range events {
-		out = append(out, buildEventView(ev, tiers))
+		out = append(out, buildEventView(ev, tiers, remainingByEvent[ev.ID]))
 	}
 	return out, nil
 }
@@ -55,11 +71,17 @@ func (s *Service) eventView(db *gorm.DB, ev models.Event) (*EventView, error) {
 	if err := db.Order("sort_order ASC, id ASC").Find(&tiers).Error; err != nil {
 		return nil, err
 	}
-	view := buildEventView(ev, tiers)
+	var remaining int
+	if err := db.Raw(
+		`SELECT COALESCE(SUM(remaining), 0)::integer FROM inventory_buckets WHERE event_id = ?`, ev.ID,
+	).Scan(&remaining).Error; err != nil {
+		return nil, err
+	}
+	view := buildEventView(ev, tiers, remaining)
 	return &view, nil
 }
 
-func buildEventView(ev models.Event, tiers []models.TicketTier) EventView {
+func buildEventView(ev models.Event, tiers []models.TicketTier, remaining int) EventView {
 	view := EventView{
 		ID:        ev.ID,
 		Slug:      ev.Slug,
@@ -69,8 +91,8 @@ func buildEventView(ev models.Event, tiers []models.TicketTier) EventView {
 		Timezone:  ev.Timezone,
 		Currency:  ev.Currency,
 		Capacity:  ev.Capacity,
-		Remaining: ev.Remaining,
-		SoldOut:   ev.Remaining <= 0,
+		Remaining: remaining,
+		SoldOut:   remaining <= 0,
 		Tiers:     make([]TierView, 0, len(tiers)),
 	}
 	for _, t := range tiers {

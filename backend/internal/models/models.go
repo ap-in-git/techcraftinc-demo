@@ -22,7 +22,6 @@ type Event struct {
 	Timezone  string    `gorm:"column:timezone" json:"timezone"`
 	Currency  string    `gorm:"column:currency" json:"currency"`
 	Capacity  int       `gorm:"column:capacity" json:"capacity"`
-	Remaining int       `gorm:"column:remaining" json:"remaining"`
 	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
 	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
 }

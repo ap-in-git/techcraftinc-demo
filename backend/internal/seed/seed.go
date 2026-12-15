@@ -33,15 +33,14 @@ func strPtr(s string) *string { return &s }
 func Apply(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		event := models.Event{
-			ID:        EventID,
-			Slug:      EventSlug,
-			Name:      EventName,
-			Venue:     EventVenue,
-			StartsAt:  time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC),
-			Timezone:  "America/New_York",
-			Currency:  "USD",
-			Capacity:  650,
-			Remaining: 650,
+			ID:       EventID,
+			Slug:     EventSlug,
+			Name:     EventName,
+			Venue:    EventVenue,
+			StartsAt: time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC),
+			Timezone: "America/New_York",
+			Currency: "USD",
+			Capacity: 650,
 		}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&event).Error; err != nil {
 			return fmt.Errorf("seed event: %w", err)
@@ -81,7 +80,8 @@ func Apply(db *gorm.DB) error {
 // used by the `seed -reset` command and by tests.
 func Reset(db *gorm.DB) error {
 	err := db.Exec(`TRUNCATE TABLE
-		outbox_events, payments, idempotency_keys, order_items, orders, ticket_tiers, events, users
+		booking_allocations, inventory_buckets, outbox_events, payments, idempotency_keys,
+		order_items, orders, ticket_tiers, events, users
 		RESTART IDENTITY CASCADE`).Error
 	if err != nil {
 		return fmt.Errorf("truncate: %w", err)
