@@ -1,4 +1,4 @@
-.PHONY: db-up seed run build test test-race coverage reset-dev
+.PHONY: db-up seed run build test test-race coverage stress reset-dev
 
 db-up:
 	./scripts/db-up.sh
@@ -20,6 +20,9 @@ test-race:
 
 coverage:
 	./scripts/coverage.sh
+
+stress:
+	./scripts/stress.sh
 
 reset-dev:
 	go run ./cmd/seed -reset

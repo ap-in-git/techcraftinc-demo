@@ -245,6 +245,29 @@ Coverage includes:
 - Handler 5xx/503 error envelopes with an unreachable DB; CORS preflight; non-test router mode
 - Seeder idempotency/reset + closed-DB errors; migration idempotency/errors; model table names
 
+## Stress test (simple script — curl + xargs, no extra tools)
+
+With the API running (`make run`), run:
+
+```bash
+./scripts/stress.sh                 # all 3 scenarios, resets the dev DB between them
+MODE=oversell ./scripts/stress.sh   # oversell race only
+MODE=idempotency ./scripts/stress.sh
+MODE=throughput ./scripts/stress.sh
+CONCURRENCY=100 EXTRA=200 THROUGHPUT_N=500 ./scripts/stress.sh
+RESET=0 BASE=http://other-host:8080 ./scripts/stress.sh   # don't reset the DB
+```
+
+What it checks:
+
+1. **Oversell race** — fires `capacity + EXTRA` unique-key reservations in parallel; expects exactly `capacity` × `201` and `EXTRA` × `409 SOLD_OUT`, `remaining = 0`.
+2. **Idempotency storm** — `IDEMPOTENCY_N` parallel requests with the same user + key; expects one distinct booking id, one user booking, and `remaining` down by exactly 1.
+3. **Throughput / latency** — `THROUGHPUT_N` parallel unique reservations within capacity; reports status codes, p50/p95/p99/max latency, wall time and req/s.
+
+Config env: `BASE`, `EVENT`, `GA_TIER`, `USER_ID`, `CONCURRENCY` (default 50), `EXTRA` (default 100), `IDEMPOTENCY_N` (100), `THROUGHPUT_N` (300), `MODE` (`all|oversell|idempotency|throughput`), `RESET` (`1|0`).
+
+Local baseline (Apple Silicon laptop, API + podman Postgres, 50-way curl concurrency, `LOG_LEVEL=warn`): oversell 750 requests vs 650 tickets → 650×201 / 100×409, p95 ~167ms, ~360 req/s; idempotency 100 concurrent retries → one booking; throughput 300 reservations → p95 ~148ms, ~337 req/s. Numbers are machine-dependent.
+
 ## Layout
 
 ```
