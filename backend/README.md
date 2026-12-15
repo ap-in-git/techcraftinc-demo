@@ -268,6 +268,40 @@ Config env: `BASE`, `EVENT`, `GA_TIER`, `USER_ID`, `CONCURRENCY` (default 50), `
 
 Local baseline (Apple Silicon laptop, API + podman Postgres, 50-way curl concurrency, `LOG_LEVEL=warn`): oversell 750 requests vs 650 tickets → 650×201 / 100×409, p95 ~167ms, ~360 req/s; idempotency 100 concurrent retries → one booking; throughput 300 reservations → p95 ~148ms, ~337 req/s. Numbers are machine-dependent.
 
+### 50k-user load test (`cmd/loadtest`)
+
+For larger runs use the stdlib-only Go load generator (`cmd/loadtest`, no external load-test libraries):
+
+```bash
+# 1. optional: create 50,000 mock users + ID file for unique X-User-Id per request
+go run ./cmd/seed -reset
+podman exec techcraft-postgres psql -U ticket -d ticket_booking -qAt \
+  -c "INSERT INTO users (display_name) SELECT 'Load User ' || g FROM generate_series(1,50000) g;"
+podman exec techcraft-postgres psql -U ticket -d ticket_booking -qAt \
+  -c "SELECT id FROM users WHERE display_name LIKE 'Load User %' ORDER BY created_at, id" > /tmp/load_users.txt
+
+# 2. run server with request logs quiet
+PORT=8080 APP_ENV=production LOG_LEVEL=error LOG_FILE=off go run ./cmd/server
+
+# 3. fire 50,000 unique-user reservation attempts
+go run ./cmd/loadtest -requests 50000 -concurrency 1000 \
+  -users-file /tmp/load_users.txt -key-prefix load50k -timeout 30s
+```
+
+Local result (Apple Silicon, API + podman Postgres 5 CPU / 8 GB, seed capacity 650, 4 buckets, concurrency 1000, request logging disabled):
+
+- 50,000 requests (50,000 unique users) in **43.2s** → **~1,157 req/s**
+- **650 × 201** (reserved) · **49,324 × 409** (sold out) · 26 transport-level client resets (~0.05%, no 5xx)
+- latency: p50 720ms · **p95 2.02s** · p99 2.82s · max 5.29s
+- DB after: exactly 650 orders, 650 idempotency keys, bucket remaining 0, `event_invariant_violations` 0 → no oversell under 50k unique-user attempts.
+
+Observations / next bottlenecks to address for the real 50k-concurrent target:
+
+1. **DB connection pool = 25** (`database.Connect`) serializes query execution; in-flight requests queue in Go's `sql.DB`, which dominates p95 (2s at 1,000 in-flight). Tune pool size / PgBouncer for the deployment.
+2. **Single API + single Postgres instance** in this test; the assignment's 50k concurrent + p95 < 500ms target needs horizontal API scaling, connection pooling, admission control/queueing and read caching as described in `architecture.html`/`DESIGN.md`.
+3. **True 50k simultaneous connections from one host is not practical locally** (macOS ephemeral port range ~16k + single client); "50,000 users" here means 50,000 unique users/requests with up to 1,000 in-flight. Load testing from multiple client hosts / behind a LB is the realistic way to push to 50k concurrent.
+4. The ~26 connection resets are transport-level (no server 5xx logged, DB invariants clean); worth reviewing `http.Server` keep-alive/IdleTimeout settings and adding retry with the same `Idempotency-Key` for transient client resets.
+
 ## Layout
 
 ```
