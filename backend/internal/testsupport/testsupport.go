@@ -61,10 +61,10 @@ func CreateUser(db *gorm.DB, name string) (string, error) {
 	return id, nil
 }
 
-// SetEventCapacity sets the seeded event's capacity and rebuilds its 4
-// inventory buckets (used by tests to create small contention pools). Call on
-// a freshly reset DB (no active allocations for the seeded event).
-func SetEventCapacity(db *gorm.DB, capacity int) error {
+// SetTierCapacities updates the three tier quotas and rebuilds the seeded
+// event's per-tier buckets (call on a freshly reset DB). Used by tests to
+// create small contention pools.
+func SetTierCapacities(db *gorm.DB, vipCapacity, frontRowCapacity, gaCapacity int) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec(`DELETE FROM booking_allocations WHERE bucket_id IN (SELECT id FROM inventory_buckets WHERE event_id = ?)`, seed.EventID).Error; err != nil {
 			return err
@@ -72,24 +72,37 @@ func SetEventCapacity(db *gorm.DB, capacity int) error {
 		if err := tx.Exec(`DELETE FROM inventory_buckets WHERE event_id = ?`, seed.EventID).Error; err != nil {
 			return err
 		}
-		if err := tx.Exec(`UPDATE events SET capacity = ? WHERE id = ?`, capacity, seed.EventID).Error; err != nil {
-			return err
+		tierCaps := map[string]int{
+			"VIP":       vipCapacity,
+			"FRONT_ROW": frontRowCapacity,
+			"GA":        gaCapacity,
 		}
-		base := capacity / 4
-		rem := capacity % 4
-		for i := 0; i < 4; i++ {
-			cap := base
-			if i < rem {
-				cap++
+		for code, capacity := range tierCaps {
+			if capacity <= 0 {
+				return fmt.Errorf("tier %s capacity must be > 0, got %d", code, capacity)
 			}
-			if cap <= 0 {
-				continue
+			var tier struct {
+				ID string
 			}
-			if err := tx.Exec(
-				`INSERT INTO inventory_buckets (event_id, bucket_no, capacity, remaining) VALUES (?, ?, ?, ?)`,
-				seed.EventID, i, cap, cap,
-			).Error; err != nil {
+			if err := tx.Raw(`UPDATE ticket_tiers SET capacity = ? WHERE code = ? RETURNING id`, capacity, code).Scan(&tier).Error; err != nil {
 				return err
+			}
+			base := capacity / 4
+			rem := capacity % 4
+			for i := 0; i < 4; i++ {
+				c := base
+				if i < rem {
+					c++
+				}
+				if c <= 0 {
+					continue
+				}
+				if err := tx.Exec(
+					`INSERT INTO inventory_buckets (event_id, tier_id, bucket_no, capacity, remaining) VALUES (?, ?, ?, ?, ?)`,
+					seed.EventID, tier.ID, i, c, c,
+				).Error; err != nil {
+					return err
+				}
 			}
 		}
 		return nil

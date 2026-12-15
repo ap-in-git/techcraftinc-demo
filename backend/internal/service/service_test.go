@@ -100,7 +100,7 @@ func TestReaperExpiresHoldsIdempotently(t *testing.T) {
 	mustExec(`INSERT INTO idempotency_keys (user_id, key, request_hash, status, order_id)
 	          VALUES (?, 'expire-key', 'hash', 'IN_PROGRESS', ?)`, svcUserAva, orderID)
 	var bucketID string
-	if err := svcDB.Raw(`SELECT id FROM inventory_buckets WHERE event_id = ? ORDER BY bucket_no LIMIT 1`, svcEventID).Scan(&bucketID).Error; err != nil {
+	if err := svcDB.Raw(`SELECT id FROM inventory_buckets WHERE event_id = ? AND tier_id = ? ORDER BY bucket_no LIMIT 1`, svcEventID, svcGAID).Scan(&bucketID).Error; err != nil {
 		t.Fatalf("pick bucket: %v", err)
 	}
 	mustExec(`INSERT INTO booking_allocations (order_item_id, bucket_id, qty) VALUES (?, ?, 2)`, itemID, bucketID)

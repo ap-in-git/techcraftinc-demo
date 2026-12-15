@@ -24,8 +24,8 @@ func TestHelpersAgainstTestDatabase(t *testing.T) {
 		t.Fatalf("expected a user id")
 	}
 
-	if err := SetEventCapacity(db, 3); err != nil {
-		t.Fatalf("SetEventCapacity: %v", err)
+	if err := SetTierCapacities(db, 1, 1, 1); err != nil {
+		t.Fatalf("SetTierCapacities: %v", err)
 	}
 	var remaining int
 	if err := db.Raw(`SELECT COALESCE(SUM(remaining), 0) FROM inventory_buckets WHERE event_id = ?`, seed.EventID).Scan(&remaining).Error; err != nil {
@@ -55,8 +55,8 @@ func TestHelpersAgainstTestDatabase(t *testing.T) {
 	if _, err := CreateUser(db, "Closed"); err == nil {
 		t.Fatalf("expected CreateUser to fail on a closed connection")
 	}
-	if err := SetEventCapacity(db, 1); err == nil {
-		t.Fatalf("expected SetEventCapacity to fail on a closed connection")
+	if err := SetTierCapacities(db, 1, 1, 1); err == nil {
+		t.Fatalf("expected SetTierCapacities to fail on a closed connection")
 	}
 	if _, err := InvariantViolations(db); err == nil {
 		t.Fatalf("expected InvariantViolations to fail on a closed connection")

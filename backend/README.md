@@ -6,7 +6,7 @@ Backend for the concert ticket booking take-home. PostgreSQL runs in a local **p
 
 - Go 1.25, [Gin](https://github.com/gin-gonic/gin) (HTTP), [GORM](https://gorm.io) (database driver)
 - PostgreSQL 16 in podman (`techcraft-postgres`, host port `5433`)
-- Inventory is bucketed: `events.capacity` is the immutable total, `inventory_buckets` holds 4 sub-buckets per event (source of truth for `remaining`), and `booking_allocations` records which bucket(s) each order item consumed — migrations `001`–`005`. Ticket tiers are global pricing/limits (no `event_id`, unique `code`).
+- Inventory is **per tier and bucketed**: `ticket_tiers.capacity` is the tier quota (VIP 50, Front Row 100, GA 500), `inventory_buckets` holds 4 sub-buckets per (event, tier) (source of truth for `remaining`), and `booking_allocations` records which bucket(s) each order item consumed — migrations `001`–`006`. Event capacity/remaining are derived sums; tiers are global (no `event_id`, unique `code`).
 - Structured logging with [zap](https://github.com/uber-go/zap) + rotating files (lumberjack)
 - No auth — mocked users via `X-User-Id`
 
@@ -82,8 +82,8 @@ Response `201 Created`: a `BookingResponse` with `status: "PENDING_PAYMENT"`, it
 
 Seeded IDs:
 
-- Event: `10000000-0000-4000-8000-000000000001` (capacity 650, remaining 650)
-- VIP (`30000000-…-0001`, $100), Front Row (`…-0002`, $50), GA (`…-0003`, $10)
+- Event: `10000000-0000-4000-8000-000000000001` (total capacity 650 = sum of tiers)
+- VIP (`30000000-…-0001`, $100, 50 available), Front Row (`…-0002`, $50, 100 available), GA (`…-0003`, $10, 500 available)
 - Users: Ava Chen `20000000-…-0001`, Kenji Sato `…-0002`, Zanele Dlamini `…-0003`
 
 ```bash
@@ -134,15 +134,15 @@ Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
 
 ### Reserve — `POST /api/bookings`
 
-1. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Then validate the event/tiers and insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and one `order_items` row per tier (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). For each item, allocate its `qty` from the event's 4 `inventory_buckets`:
+1. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Then validate the event/tiers and insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and one `order_items` row per tier (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). For each item, allocate its `qty` from that tier's 4 `inventory_buckets` (`event_id = ? AND tier_id = ?`):
    - **Fast path:** pick a random bucket and atomically take the whole qty:
      ```sql
      UPDATE inventory_buckets
      SET remaining = remaining - $qty, updated_at = now()
-     WHERE id = $bucketID AND remaining >= $qty;
+     WHERE id = $bucketID AND tier_id = $tierID AND remaining >= $qty;
      ```
-   - **Fallback:** if no single bucket has enough, split across buckets in canonical `bucket_no` order (still atomic conditional updates). Record every take in `booking_allocations(order_item_id, bucket_id, qty)`.
-   - If any item cannot be satisfied, the whole transaction rolls back (`409 SOLD_OUT`) — no partial decrements.
+   - **Fallback:** if no single bucket in that tier has enough, split across that tier's buckets in canonical `bucket_no` order (still atomic conditional updates). Record every take in `booking_allocations(order_item_id, bucket_id, qty)`.
+   - If any item cannot be satisfied (that tier is sold out), the whole transaction rolls back (`409 SOLD_OUT`) — no partial decrements.
 
    In the same transaction build the `201 PENDING_PAYMENT` response (with `paymentUrl`) and store it as the idempotency snapshot. Commit — row locks are released. **No payment is charged here.**
 
@@ -157,14 +157,14 @@ Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
 
 Invariant checked in tests after every scenario:
 
+For every event × tier:
 ```
-SUM(inventory_buckets.capacity)  = events.capacity
-SUM(inventory_buckets.remaining) = events.capacity − SUM(active order_items.qty, status HELD/CONFIRMED)
+SUM(inventory_buckets.capacity)  = ticket_tiers.capacity
+SUM(inventory_buckets.remaining) = ticket_tiers.capacity − SUM(active order_items.qty for that tier, status HELD/CONFIRMED)
 SUM(inventory_buckets.remaining) = SUM(inventory_buckets.capacity) − SUM(active booking_allocations.qty)
 SUM(active order_items.qty)      = SUM(active booking_allocations.qty)
 ```
-
-`SELECT * FROM event_invariant_violations` must return zero rows. Each bucket also has `CHECK (remaining >= 0)` and `CHECK (remaining <= capacity)`; `events` has `CHECK (capacity > 0)`. New events automatically get 4 buckets via the `events_create_buckets` trigger (capacity split evenly, remainder to the first buckets).
+Event totals (capacity/remaining) are sums across all tiers. `SELECT * FROM event_invariant_violations` must return zero rows. Each bucket also has `CHECK (remaining >= 0)` and `CHECK (remaining <= capacity)`; tiers have `CHECK (capacity > 0)`. Each new event × tier automatically gets 4 buckets via triggers (`events_create_buckets`, `ticket_tiers_create_buckets`), splitting the tier capacity evenly with the remainder to the first buckets (seed: VIP 50 → 13/13/12/12, Front Row 100 → 25×4, GA 500 → 125×4).
 
 ## Logging & request tracing
 
@@ -288,7 +288,7 @@ go run ./cmd/loadtest -requests 50000 -concurrency 1000 \
   -users-file /tmp/load_users.txt -key-prefix load50k -timeout 30s
 ```
 
-Local result (Apple Silicon, API + podman Postgres 5 CPU / 8 GB, seed capacity 650, 4 buckets, concurrency 1000, request logging disabled):
+Historical result (taken before per-tier bucketing; 12 buckets now: 4 per tier): Apple Silicon, API + podman Postgres 5 CPU / 8 GB, seed capacity 650, 4 buckets, concurrency 1000, request logging disabled):
 
 - 50,000 requests (50,000 unique users) in **43.2s** → **~1,157 req/s**
 - **650 × 201** (reserved) · **49,324 × 409** (sold out) · 26 transport-level client resets (~0.05%, no 5xx)
@@ -316,6 +316,7 @@ backend/
     migrations/003_move_capacity_to_events.sql
     migrations/004_payment_processing_status.sql
     migrations/005_bucketing.sql
+    migrations/006_per_tier_inventory.sql
   internal/seed/                  # Go/GORM seeding logic + fixed seed IDs
   internal/models/                # GORM models mapped to the schema
   internal/service/               # booking tx, bucket allocation, idempotency, payment sim, reaper, catalog

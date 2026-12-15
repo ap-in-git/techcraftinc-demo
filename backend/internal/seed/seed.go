@@ -40,7 +40,6 @@ func Apply(db *gorm.DB) error {
 			StartsAt: time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC),
 			Timezone: "America/New_York",
 			Currency: "USD",
-			Capacity: 650,
 		}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&event).Error; err != nil {
 			return fmt.Errorf("seed event: %w", err)
@@ -58,15 +57,15 @@ func Apply(db *gorm.DB) error {
 		tiers := []models.TicketTier{
 			{
 				ID: VIPTierID, Code: "VIP", Name: "VIP",
-				PriceCents: 10000, MaxPerOrder: 6, SortOrder: 1,
+				PriceCents: 10000, Capacity: 50, MaxPerOrder: 6, SortOrder: 1,
 			},
 			{
 				ID: FrontRowTierID, Code: "FRONT_ROW", Name: "Front Row",
-				PriceCents: 5000, MaxPerOrder: 6, SortOrder: 2,
+				PriceCents: 5000, Capacity: 100, MaxPerOrder: 6, SortOrder: 2,
 			},
 			{
 				ID: GATierID, Code: "GA", Name: "General Admission",
-				PriceCents: 1000, MaxPerOrder: 6, SortOrder: 3,
+				PriceCents: 1000, Capacity: 500, MaxPerOrder: 6, SortOrder: 3,
 			},
 		}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&tiers).Error; err != nil {

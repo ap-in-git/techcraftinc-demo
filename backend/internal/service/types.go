@@ -118,7 +118,10 @@ type TierView struct {
 	Code        string `json:"code"`
 	Name        string `json:"name"`
 	PriceCents  int    `json:"priceCents"`
+	Capacity    int    `json:"capacity"`
+	Remaining   int    `json:"remaining"`
 	MaxPerOrder int    `json:"maxPerOrder"`
+	SoldOut     bool   `json:"soldOut"`
 }
 
 type EventView struct {

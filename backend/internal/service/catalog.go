@@ -25,9 +25,9 @@ func (s *Service) GetEvent(ctx context.Context, eventID string) (*EventView, err
 	return s.eventView(db, ev)
 }
 
-// ListEvents returns all events with their tiers and aggregated bucket
-// availability in three queries total (events, global tiers, bucket sums),
-// avoiding per-event N+1 queries.
+// ListEvents returns all events with their tiers and per-tier bucket
+// availability in three queries total (events, global tiers, bucket sums
+// grouped by event+tier), avoiding per-event N+1 queries.
 func (s *Service) ListEvents(ctx context.Context) ([]EventView, error) {
 	db := s.db.WithContext(ctx)
 	var events []models.Event
@@ -43,25 +43,29 @@ func (s *Service) ListEvents(ctx context.Context) ([]EventView, error) {
 		return nil, err
 	}
 
-	// Remaining inventory is the sum of the event's buckets.
+	// Remaining per tier = sum of that tier's buckets for the event.
 	var sums []struct {
 		EventID   string
+		TierID    string
 		Remaining int
 	}
 	if err := db.Raw(
-		`SELECT event_id, COALESCE(SUM(remaining), 0)::integer AS remaining
-		 FROM inventory_buckets GROUP BY event_id`,
+		`SELECT event_id, tier_id, COALESCE(SUM(remaining), 0)::integer AS remaining
+		 FROM inventory_buckets GROUP BY event_id, tier_id`,
 	).Scan(&sums).Error; err != nil {
 		return nil, err
 	}
-	remainingByEvent := make(map[string]int, len(sums))
+	remainingByEventTier := make(map[string]map[string]int)
 	for _, row := range sums {
-		remainingByEvent[row.EventID] = row.Remaining
+		if remainingByEventTier[row.EventID] == nil {
+			remainingByEventTier[row.EventID] = make(map[string]int)
+		}
+		remainingByEventTier[row.EventID][row.TierID] = row.Remaining
 	}
 
 	out := make([]EventView, 0, len(events))
 	for _, ev := range events {
-		out = append(out, buildEventView(ev, tiers, remainingByEvent[ev.ID]))
+		out = append(out, buildEventView(ev, tiers, remainingByEventTier[ev.ID]))
 	}
 	return out, nil
 }
@@ -71,39 +75,51 @@ func (s *Service) eventView(db *gorm.DB, ev models.Event) (*EventView, error) {
 	if err := db.Order("sort_order ASC, id ASC").Find(&tiers).Error; err != nil {
 		return nil, err
 	}
-	var remaining int
+	var sums []struct {
+		TierID    string
+		Remaining int
+	}
 	if err := db.Raw(
-		`SELECT COALESCE(SUM(remaining), 0)::integer FROM inventory_buckets WHERE event_id = ?`, ev.ID,
-	).Scan(&remaining).Error; err != nil {
+		`SELECT tier_id, COALESCE(SUM(remaining), 0)::integer AS remaining
+		 FROM inventory_buckets WHERE event_id = ? GROUP BY tier_id`, ev.ID,
+	).Scan(&sums).Error; err != nil {
 		return nil, err
 	}
-	view := buildEventView(ev, tiers, remaining)
+	remainingByTier := make(map[string]int, len(sums))
+	for _, row := range sums {
+		remainingByTier[row.TierID] = row.Remaining
+	}
+	view := buildEventView(ev, tiers, remainingByTier)
 	return &view, nil
 }
 
-func buildEventView(ev models.Event, tiers []models.TicketTier, remaining int) EventView {
+func buildEventView(ev models.Event, tiers []models.TicketTier, remainingByTier map[string]int) EventView {
 	view := EventView{
-		ID:        ev.ID,
-		Slug:      ev.Slug,
-		Name:      ev.Name,
-		Venue:     ev.Venue,
-		StartsAt:  ev.StartsAt.UTC(),
-		Timezone:  ev.Timezone,
-		Currency:  ev.Currency,
-		Capacity:  ev.Capacity,
-		Remaining: remaining,
-		SoldOut:   remaining <= 0,
-		Tiers:     make([]TierView, 0, len(tiers)),
+		ID:       ev.ID,
+		Slug:     ev.Slug,
+		Name:     ev.Name,
+		Venue:    ev.Venue,
+		StartsAt: ev.StartsAt.UTC(),
+		Timezone: ev.Timezone,
+		Currency: ev.Currency,
+		Tiers:    make([]TierView, 0, len(tiers)),
 	}
 	for _, t := range tiers {
+		remaining := remainingByTier[t.ID]
+		view.Capacity += t.Capacity
+		view.Remaining += remaining
 		view.Tiers = append(view.Tiers, TierView{
 			ID:          t.ID,
 			Code:        t.Code,
 			Name:        t.Name,
 			PriceCents:  t.PriceCents,
+			Capacity:    t.Capacity,
+			Remaining:   remaining,
 			MaxPerOrder: t.MaxPerOrder,
+			SoldOut:     remaining <= 0,
 		})
 	}
+	view.SoldOut = view.Remaining <= 0
 	return view
 }
 

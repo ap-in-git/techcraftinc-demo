@@ -21,7 +21,6 @@ type Event struct {
 	StartsAt  time.Time `gorm:"column:starts_at" json:"startsAt"`
 	Timezone  string    `gorm:"column:timezone" json:"timezone"`
 	Currency  string    `gorm:"column:currency" json:"currency"`
-	Capacity  int       `gorm:"column:capacity" json:"capacity"`
 	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
 	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
 }
@@ -33,6 +32,7 @@ type TicketTier struct {
 	Code        string    `gorm:"column:code" json:"code"`
 	Name        string    `gorm:"column:name" json:"name"`
 	PriceCents  int       `gorm:"column:price_cents" json:"priceCents"`
+	Capacity    int       `gorm:"column:capacity" json:"capacity"`
 	MaxPerOrder int       `gorm:"column:max_per_order" json:"maxPerOrder"`
 	SortOrder   int16     `gorm:"column:sort_order" json:"sortOrder"`
 	CreatedAt   time.Time `gorm:"column:created_at" json:"createdAt"`

@@ -56,19 +56,44 @@ func TestApplyIsIdempotentAndResetRestoresBaseline(t *testing.T) {
 		t.Fatalf("users = %d, want 3", got)
 	}
 
-	// Verify the seeded values: event owns capacity/remaining, tiers own pricing.
+	// Verify the seeded values: tiers own quotas/pricing; buckets are per tier.
 	var ev struct {
 		StartsAt time.Time
-		Capacity int
 	}
-	if err := seedDB.Raw(`SELECT starts_at, capacity FROM events WHERE id = ?`, seed.EventID).Scan(&ev).Error; err != nil {
+	if err := seedDB.Raw(`SELECT starts_at FROM events WHERE id = ?`, seed.EventID).Scan(&ev).Error; err != nil {
 		t.Fatalf("query event: %v", err)
 	}
 	if !ev.StartsAt.UTC().Equal(time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC)) {
 		t.Fatalf("starts_at = %s, want 2026-07-18T23:30:00Z", ev.StartsAt.UTC())
 	}
-	if ev.Capacity != 650 {
-		t.Fatalf("event capacity = %d, want 650", ev.Capacity)
+	var tiers []struct {
+		Code        string
+		PriceCents  int
+		Capacity    int
+		MaxPerOrder int
+	}
+	if err := seedDB.Raw(`SELECT code, price_cents, capacity, max_per_order FROM ticket_tiers ORDER BY sort_order`).Scan(&tiers).Error; err != nil {
+		t.Fatalf("query tiers: %v", err)
+	}
+	want := []struct {
+		code  string
+		price int
+		cap   int
+		max   int
+	}{
+		{"VIP", 10000, 50, 6},
+		{"FRONT_ROW", 5000, 100, 6},
+		{"GA", 1000, 500, 6},
+	}
+	totalCap := 0
+	for i, w := range want {
+		if tiers[i].Code != w.code || tiers[i].PriceCents != w.price || tiers[i].Capacity != w.cap || tiers[i].MaxPerOrder != w.max {
+			t.Fatalf("tier[%d] = %+v, want %+v", i, tiers[i], w)
+		}
+		totalCap += tiers[i].Capacity
+	}
+	if totalCap != 650 {
+		t.Fatalf("sum tier capacities = %d, want 650", totalCap)
 	}
 	var bucketAgg struct {
 		Count     int
@@ -79,30 +104,8 @@ func TestApplyIsIdempotentAndResetRestoresBaseline(t *testing.T) {
 		FROM inventory_buckets WHERE event_id = ?`, seed.EventID).Scan(&bucketAgg).Error; err != nil {
 		t.Fatalf("query buckets: %v", err)
 	}
-	if bucketAgg.Count != 4 || bucketAgg.Capacity != 650 || bucketAgg.Remaining != 650 {
-		t.Fatalf("buckets count/capacity/remaining = %d/%d/%d, want 4/650/650", bucketAgg.Count, bucketAgg.Capacity, bucketAgg.Remaining)
-	}
-	var tiers []struct {
-		Code        string
-		PriceCents  int
-		MaxPerOrder int
-	}
-	if err := seedDB.Raw(`SELECT code, price_cents, max_per_order FROM ticket_tiers ORDER BY sort_order`).Scan(&tiers).Error; err != nil {
-		t.Fatalf("query tiers: %v", err)
-	}
-	want := []struct {
-		code  string
-		price int
-		max   int
-	}{
-		{"VIP", 10000, 6},
-		{"FRONT_ROW", 5000, 6},
-		{"GA", 1000, 6},
-	}
-	for i, w := range want {
-		if tiers[i].Code != w.code || tiers[i].PriceCents != w.price || tiers[i].MaxPerOrder != w.max {
-			t.Fatalf("tier[%d] = %+v, want %+v", i, tiers[i], w)
-		}
+	if bucketAgg.Count != 12 || bucketAgg.Capacity != 650 || bucketAgg.Remaining != 650 {
+		t.Fatalf("buckets count/capacity/remaining = %d/%d/%d, want 12/650/650", bucketAgg.Count, bucketAgg.Capacity, bucketAgg.Remaining)
 	}
 
 	// Diverge from the baseline, then Reset must return to the exact baseline.

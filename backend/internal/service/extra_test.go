@@ -148,7 +148,7 @@ func TestRunReaperProcessesAndStops(t *testing.T) {
 		t.Fatalf("insert item: %v", err)
 	}
 	var bucketID string
-	if err := svcDB.Raw(`SELECT id FROM inventory_buckets WHERE event_id = ? ORDER BY bucket_no LIMIT 1`, svcEventID).Scan(&bucketID).Error; err != nil {
+	if err := svcDB.Raw(`SELECT id FROM inventory_buckets WHERE event_id = ? AND tier_id = ? ORDER BY bucket_no LIMIT 1`, svcEventID, svcGAID).Scan(&bucketID).Error; err != nil {
 		t.Fatalf("pick bucket: %v", err)
 	}
 	if err := svcDB.Exec(`INSERT INTO booking_allocations (order_item_id, bucket_id, qty) VALUES (?, ?, 1)`, itemID, bucketID).Error; err != nil {

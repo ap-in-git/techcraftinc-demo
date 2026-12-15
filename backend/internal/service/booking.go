@@ -362,7 +362,7 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 		).Error; err != nil {
 			return nil, nil, err
 		}
-		if err := s.allocateItemInventory(ctx, tx, ev.ID, itemID, l.Qty); err != nil {
+		if err := s.allocateItemInventory(ctx, tx, ev.ID, l.TierID, itemID, l.Qty); err != nil {
 			if errors.Is(err, errSoldOut) {
 				s.logFor(ctx).Warn("booking rejected: sold out",
 					zap.String("user_id", userID),
@@ -804,17 +804,18 @@ func (s *Service) compensateExpiredPayment(ctx context.Context, order models.Ord
 
 var errSoldOut = errors.New("sold out")
 
-// allocateItemInventory consumes qty units of event inventory for one
-// order_item. Fast path: take the whole qty from one bucket chosen at random
-// (spreads concurrent reservations across buckets, each attempt is a single
-// atomic conditional UPDATE). Fallback: if no single bucket has enough, split
-// the qty across buckets in canonical bucket_no order (deadlock-safe). All
+// allocateItemInventory consumes qty units of a tier's event-scoped inventory
+// for one order_item. Fast path: take the whole qty from one bucket chosen at
+// random (spreads concurrent reservations across buckets, each attempt is a
+// single atomic conditional UPDATE). Fallback: if no single bucket has enough,
+// split the qty across buckets in canonical bucket_no order (deadlock-safe). All
 // decrements are recorded in booking_allocations so release/expiry restores
 // exactly the buckets that were consumed.
-func (s *Service) allocateItemInventory(ctx context.Context, tx *gorm.DB, eventID, orderItemID string, qty int) error {
+func (s *Service) allocateItemInventory(ctx context.Context, tx *gorm.DB, eventID, tierID, orderItemID string, qty int) error {
 	var bucketIDs []string
 	if err := tx.Raw(
-		`SELECT id FROM inventory_buckets WHERE event_id = ? ORDER BY bucket_no`, eventID,
+		`SELECT id FROM inventory_buckets WHERE event_id = ? AND tier_id = ? ORDER BY bucket_no`,
+		eventID, tierID,
 	).Scan(&bucketIDs).Error; err != nil {
 		return err
 	}

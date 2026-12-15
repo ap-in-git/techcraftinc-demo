@@ -30,10 +30,10 @@ func TestListEventsBatchesTierQueries(t *testing.T) {
 	resetSvcDB(t)
 
 	// Two extra events; ticket tiers are global and not tied to an event.
-	if err := svcDB.Exec(`INSERT INTO events (id, slug, name, venue, starts_at, timezone, currency, capacity)
+	if err := svcDB.Exec(`INSERT INTO events (id, slug, name, venue, starts_at, timezone, currency)
 		VALUES
-		  ('40000000-0000-4000-8000-000000000002', 'second-show', 'Second Show', 'Harbor Hall', '2026-08-01T20:00:00Z', 'UTC', 'USD', 100),
-		  ('40000000-0000-4000-8000-000000000003', 'third-show', 'Third Show', 'Arena Two', '2026-09-01T20:00:00Z', 'UTC', 'USD', 50)`).Error; err != nil {
+		  ('40000000-0000-4000-8000-000000000002', 'second-show', 'Second Show', 'Harbor Hall', '2026-08-01T20:00:00Z', 'UTC', 'USD'),
+		  ('40000000-0000-4000-8000-000000000003', 'third-show', 'Third Show', 'Arena Two', '2026-09-01T20:00:00Z', 'UTC', 'USD')`).Error; err != nil {
 		t.Fatalf("insert extra events: %v", err)
 	}
 	// Sell out the seed event and third event by draining their buckets.
@@ -60,16 +60,17 @@ func TestListEventsBatchesTierQueries(t *testing.T) {
 		t.Fatalf("unexpected event order: %s, %s, %s", events[0].Slug, events[1].Slug, events[2].Slug)
 	}
 
-	// Inventory lives on the event.
+	// Event inventory is derived from tiers/buckets (all events share tiers:
+	// VIP 50 + Front Row 100 + GA 500 = 650).
 	if events[0].Capacity != 650 || events[0].Remaining != 0 || !events[0].SoldOut {
 		t.Fatalf("seed event inventory unexpected: capacity=%d remaining=%d soldOut=%v",
 			events[0].Capacity, events[0].Remaining, events[0].SoldOut)
 	}
-	if events[1].Capacity != 100 || events[1].Remaining != 100 || events[1].SoldOut {
+	if events[1].Capacity != 650 || events[1].Remaining != 650 || events[1].SoldOut {
 		t.Fatalf("second event inventory unexpected: capacity=%d remaining=%d soldOut=%v",
 			events[1].Capacity, events[1].Remaining, events[1].SoldOut)
 	}
-	if events[2].Capacity != 50 || events[2].Remaining != 0 || !events[2].SoldOut {
+	if events[2].Capacity != 650 || events[2].Remaining != 0 || !events[2].SoldOut {
 		t.Fatalf("third event inventory unexpected: capacity=%d remaining=%d soldOut=%v",
 			events[2].Capacity, events[2].Remaining, events[2].SoldOut)
 	}
@@ -85,8 +86,22 @@ func TestListEventsBatchesTierQueries(t *testing.T) {
 		if ev.Tiers[0].PriceCents != 10000 || ev.Tiers[1].PriceCents != 5000 || ev.Tiers[2].PriceCents != 1000 {
 			t.Fatalf("event[%d] unexpected tier prices: %+v", i, ev.Tiers)
 		}
+		if ev.Tiers[0].Capacity != 50 || ev.Tiers[1].Capacity != 100 || ev.Tiers[2].Capacity != 500 {
+			t.Fatalf("event[%d] unexpected tier capacities: %+v", i, ev.Tiers)
+		}
 		if ev.Tiers[0].MaxPerOrder != 6 {
 			t.Fatalf("event[%d] unexpected maxPerOrder: %+v", i, ev.Tiers[0])
+		}
+		if i == 1 {
+			if ev.Tiers[0].Remaining != 50 || ev.Tiers[1].Remaining != 100 || ev.Tiers[2].Remaining != 500 {
+				t.Fatalf("second event tier remaining unexpected: %+v", ev.Tiers)
+			}
+		} else {
+			for _, tier := range ev.Tiers {
+				if tier.Remaining != 0 || !tier.SoldOut {
+					t.Fatalf("event[%d] tier %s should be sold out: %+v", i, tier.Code, tier)
+				}
+			}
 		}
 	}
 	if events[0].Tiers[0].ID != events[1].Tiers[0].ID {
@@ -122,8 +137,9 @@ func TestListEventsWithNoTiers(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
-	if events[0].Capacity != 650 || events[0].Remaining != 650 {
-		t.Fatalf("event inventory unexpected without tiers: capacity=%d remaining=%d", events[0].Capacity, events[0].Remaining)
+	if events[0].Capacity != 0 || events[0].Remaining != 0 || !events[0].SoldOut {
+		t.Fatalf("event inventory without tiers: capacity=%d remaining=%d soldOut=%v, want 0/0/true",
+			events[0].Capacity, events[0].Remaining, events[0].SoldOut)
 	}
 	if events[0].Tiers == nil || len(events[0].Tiers) != 0 {
 		t.Fatalf("expected empty non-nil tiers slice, got %#v", events[0].Tiers)
