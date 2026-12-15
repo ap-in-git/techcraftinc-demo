@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	applogger "ticketbooking/internal/logger"
 	"ticketbooking/internal/models"
 )
 
@@ -23,21 +25,35 @@ const (
 
 // Service contains the transactional booking logic.
 type Service struct {
-	db  *gorm.DB
-	pay PaymentSimulator
+	db     *gorm.DB
+	pay    PaymentSimulator
+	logger *zap.Logger
 	// pollTimeout bounds how long a duplicate request waits for the first
 	// in-flight request with the same idempotency key to finish.
 	pollTimeout  time.Duration
 	pollInterval time.Duration
 }
 
-func New(db *gorm.DB) *Service {
+// New builds a Service. When a *zap.Logger is supplied, lifecycle events are
+// logged through it (request-scoped loggers stored in ctx are preferred).
+func New(db *gorm.DB, loggers ...*zap.Logger) *Service {
+	lg := zap.NewNop()
+	if len(loggers) > 0 && loggers[0] != nil {
+		lg = loggers[0]
+	}
 	return &Service{
 		db:           db,
 		pay:          SimulatedPayment{},
+		logger:       lg,
 		pollTimeout:  1500 * time.Millisecond,
 		pollInterval: 30 * time.Millisecond,
 	}
+}
+
+// logFor returns the request-scoped logger when present in ctx, otherwise the
+// service logger.
+func (s *Service) logFor(ctx context.Context) *zap.Logger {
+	return applogger.FromContext(ctx, s.logger)
 }
 
 func sha256Hex(b []byte) string {
@@ -126,6 +142,10 @@ func (s *Service) CreateBooking(ctx context.Context, userID, idemKey string, in 
 			break
 		}
 		if time.Now().After(deadline) {
+			s.logFor(ctx).Warn("idempotency key still in progress",
+				zap.String("user_id", userID),
+				zap.String("idempotency_key", idemKey),
+			)
 			o := errOutcome(409, "IDEMPOTENCY_IN_PROGRESS", "A request with this Idempotency-Key is still processing. Retry shortly.")
 			return o.status, o.body, nil
 		}
@@ -183,6 +203,10 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 				return err
 			}
 			if existing.RequestHash != reqHash {
+				s.logFor(ctx).Warn("idempotency key reused with different payload",
+					zap.String("user_id", userID),
+					zap.String("idempotency_key", key),
+				)
 				return &rollbackError{errOutcome(422, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key was already used with a different request payload.")}
 			}
 			if existing.Status == "COMPLETED" && existing.ResponseStatus != nil && existing.ResponseBody != "" {
@@ -193,7 +217,7 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 			return nil
 		}
 
-		r, biz, err := s.reserveInventory(tx, userID, in)
+		r, biz, err := s.reserveInventory(ctx, tx, userID, in)
 		if err != nil {
 			return err
 		}
@@ -216,16 +240,47 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 		}
 		return nil, nil, false, fmt.Errorf("reserve: %w", err)
 	}
-	return res, replay, inProgress, nil
+
+	if replay != nil {
+		s.logFor(ctx).Info("idempotency replay",
+			zap.String("user_id", userID),
+			zap.String("idempotency_key", key),
+			zap.Int("status", replay.status),
+		)
+		return nil, replay, false, nil
+	}
+	if inProgress {
+		s.logFor(ctx).Debug("idempotency key in progress; polling",
+			zap.String("user_id", userID),
+			zap.String("idempotency_key", key),
+		)
+		return nil, nil, true, nil
+	}
+	if res != nil {
+		s.logFor(ctx).Info("booking reserved",
+			zap.String("order_id", res.OrderID),
+			zap.String("user_id", res.UserID),
+			zap.String("event_id", res.EventID),
+			zap.String("idempotency_key", key),
+			zap.Int("total_cents", res.TotalCents),
+			zap.Int("line_items", len(res.Lines)),
+			zap.Time("hold_expires_at", res.ExpiresAt.UTC()),
+		)
+	}
+	return res, nil, false, nil
 }
 
 // reserveInventory validates the event/tiers, decrements each tier row
 // atomically in ascending tier-id order (deadlock-safe), then inserts the
 // PENDING_PAYMENT order, PENDING payment and HELD items.
-func (s *Service) reserveInventory(tx *gorm.DB, userID string, in *normalizedInput) (*reservation, *apiOutcome, error) {
+func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID string, in *normalizedInput) (*reservation, *apiOutcome, error) {
 	var ev models.Event
 	if err := tx.Where("id = ?", in.EventID).First(&ev).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			s.logFor(ctx).Warn("booking rejected: event not found",
+				zap.String("user_id", userID),
+				zap.String("event_id", in.EventID),
+			)
 			return nil, errOutcome(404, "EVENT_NOT_FOUND", "Event not found."), nil
 		}
 		return nil, nil, err
@@ -240,6 +295,10 @@ func (s *Service) reserveInventory(tx *gorm.DB, userID string, in *normalizedInp
 		return nil, nil, err
 	}
 	if len(tiers) != len(ids) {
+		s.logFor(ctx).Warn("booking rejected: tier not on event",
+			zap.String("user_id", userID),
+			zap.String("event_id", in.EventID),
+		)
 		return nil, errOutcome(400, "INVALID_TIER", "One or more tiers do not exist for this event."), nil
 	}
 	byID := make(map[string]models.TicketTier, len(tiers))
@@ -254,6 +313,14 @@ func (s *Service) reserveInventory(tx *gorm.DB, userID string, in *normalizedInp
 	for _, it := range in.Items {
 		t := byID[it.TierID]
 		if it.Qty > t.MaxPerOrder {
+			s.logFor(ctx).Warn("booking rejected: quantity exceeds per-order limit",
+				zap.String("user_id", userID),
+				zap.String("event_id", in.EventID),
+				zap.String("tier_code", t.Code),
+				zap.String("tier_id", t.ID),
+				zap.Int("requested_qty", it.Qty),
+				zap.Int("max_per_order", t.MaxPerOrder),
+			)
 			return nil, errOutcome(400, "QUANTITY_LIMIT_EXCEEDED",
 				fmt.Sprintf("At most %d tickets per order for %s.", t.MaxPerOrder, t.Name)), nil
 		}
@@ -280,6 +347,13 @@ func (s *Service) reserveInventory(tx *gorm.DB, userID string, in *normalizedInp
 			return nil, nil, upd.Error
 		}
 		if upd.RowsAffected == 0 {
+			s.logFor(ctx).Warn("booking rejected: sold out",
+				zap.String("user_id", userID),
+				zap.String("event_id", in.EventID),
+				zap.String("tier_code", l.TierCode),
+				zap.String("tier_id", l.TierID),
+				zap.Int("requested_qty", l.Qty),
+			)
 			return nil, errOutcome(409, "SOLD_OUT", fmt.Sprintf("Not enough %s tickets remaining.", l.TierName)), nil
 		}
 	}
@@ -375,11 +449,31 @@ func (s *Service) handlePaymentSuccess(ctx context.Context, userID, key string, 
 	})
 
 	if errors.Is(err, errHoldExpired) {
+		s.logFor(ctx).Warn("hold expired before confirm; compensating charge",
+			zap.String("order_id", res.OrderID),
+			zap.String("user_id", userID),
+			zap.String("idempotency_key", key),
+			zap.String("provider_ref", charge.ProviderRef),
+		)
 		return s.handleExpiredAfterCharge(ctx, userID, key, res, charge)
 	}
 	if err != nil {
+		s.logFor(ctx).Error("confirm booking failed",
+			zap.String("order_id", res.OrderID),
+			zap.String("user_id", userID),
+			zap.String("idempotency_key", key),
+			zap.Error(err),
+		)
 		return 0, nil, fmt.Errorf("confirm booking: %w", err)
 	}
+	s.logFor(ctx).Info("booking confirmed",
+		zap.String("order_id", res.OrderID),
+		zap.String("user_id", userID),
+		zap.String("idempotency_key", key),
+		zap.Int("total_cents", res.TotalCents),
+		zap.String("provider_ref", charge.ProviderRef),
+		zap.String("order_status", "PAID"),
+	)
 	return status, body, nil
 }
 
@@ -417,8 +511,22 @@ func (s *Service) handleExpiredAfterCharge(ctx context.Context, userID, key stri
 		return completeIdempotency(tx, userID, key, out.status, out.body)
 	})
 	if err != nil {
+		s.logFor(ctx).Error("compensation after hold expiry failed",
+			zap.String("order_id", res.OrderID),
+			zap.String("user_id", userID),
+			zap.String("idempotency_key", key),
+			zap.Error(err),
+		)
 		return 0, nil, fmt.Errorf("compensate expired booking: %w", err)
 	}
+	s.logFor(ctx).Warn("hold expired before confirm; charge refunded",
+		zap.String("order_id", res.OrderID),
+		zap.String("user_id", userID),
+		zap.String("idempotency_key", key),
+		zap.String("provider_ref", charge.ProviderRef),
+		zap.String("order_status", "EXPIRED"),
+		zap.String("payment_status", "REFUNDED"),
+	)
 	return out.status, out.body, nil
 }
 
@@ -454,8 +562,23 @@ func (s *Service) handlePaymentFailure(ctx context.Context, userID, key string, 
 		return completeIdempotency(tx, userID, key, out.status, out.body)
 	})
 	if err != nil {
+		s.logFor(ctx).Error("release after payment failure failed",
+			zap.String("order_id", res.OrderID),
+			zap.String("user_id", userID),
+			zap.String("idempotency_key", key),
+			zap.Error(err),
+		)
 		return 0, nil, fmt.Errorf("release after payment failure: %w", err)
 	}
+	s.logFor(ctx).Warn("payment declined; hold released",
+		zap.String("order_id", res.OrderID),
+		zap.String("user_id", userID),
+		zap.String("idempotency_key", key),
+		zap.String("provider_ref", charge.ProviderRef),
+		zap.String("failure_reason", charge.FailureReason),
+		zap.String("order_status", "PAYMENT_FAILED"),
+		zap.String("payment_status", "FAILED"),
+	)
 	return out.status, out.body, nil
 }
 

@@ -6,15 +6,39 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"ticketbooking/internal/testsupport"
 )
+
+func waitForLogEntry(t *testing.T, obs *observer.ObservedLogs, msg string, timeout time.Duration) observer.LoggedEntry {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		entries := obs.FilterMessage(msg).All()
+		if len(entries) > 0 {
+			return entries[len(entries)-1]
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for log message %q; logs: %v", msg, obs.All())
+	return observer.LoggedEntry{}
+}
+
+func hasField(entry observer.LoggedEntry, key string) bool {
+	for _, f := range entry.Context {
+		if f.Key == key {
+			return true
+		}
+	}
+	return false
+}
 
 func TestSimulatedPaymentCharge(t *testing.T) {
 	pay := SimulatedPayment{}
@@ -109,8 +133,9 @@ func TestNormalizeBookingInput(t *testing.T) {
 	}
 }
 
-// RunReaper waits on a ticker, processes an expired hold and logs; cancel
-// stops it. Also covers the immediate-return path for a cancelled context.
+// RunReaper waits on a ticker, processes an expired hold and logs through
+// zap; cancelling the context stops it. Also covers the immediate-return path
+// for an already-cancelled context.
 func TestRunReaperProcessesAndStops(t *testing.T) {
 	resetSvcDB(t)
 
@@ -130,43 +155,29 @@ func TestRunReaperProcessesAndStops(t *testing.T) {
 		t.Fatalf("decrement: %v", err)
 	}
 
-	svc := New(svcDB)
+	core, obs := observer.New(zapcore.DebugLevel)
+	svc := New(svcDB, zap.New(core))
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	msgCh := make(chan string, 4)
-	var mu sync.Mutex
-	var logs []string
-	logf := func(format string, args ...any) {
-		msg := fmt.Sprintf(format, args...)
-		mu.Lock()
-		logs = append(logs, msg)
-		mu.Unlock()
-		select {
-		case msgCh <- msg:
-		default:
-		}
-	}
 
 	done := make(chan struct{})
 	go func() {
-		svc.RunReaper(ctx, 10*time.Millisecond, logf)
+		svc.RunReaper(ctx, 10*time.Millisecond)
 		close(done)
 	}()
 
-	select {
-	case msg := <-msgCh:
-		if !strings.Contains(msg, "reaper expired") {
-			t.Fatalf("unexpected reaper log: %q", msg)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for reaper log")
+	waitForLogEntry(t, obs, "hold reaper started", 3*time.Second)
+	entry := waitForLogEntry(t, obs, "hold reaper expired holds", 3*time.Second)
+	if !hasField(entry, "line_items") {
+		t.Fatalf("expired-holds log missing line_items field: %+v", entry.Context)
 	}
 	cancel()
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatalf("RunReaper did not stop after cancel")
+	}
+	if len(obs.FilterMessage("hold reaper stopped").All()) == 0 {
+		t.Fatalf("expected hold reaper stopped log")
 	}
 
 	var remaining int
@@ -177,13 +188,18 @@ func TestRunReaperProcessesAndStops(t *testing.T) {
 		t.Fatalf("remaining = %d, want 500", remaining)
 	}
 
-	// Already-cancelled context returns immediately (no tick, no logs).
+	// Already-cancelled context returns immediately (start/stop logs only).
+	immediateCore, immediateObs := observer.New(zapcore.InfoLevel)
+	immediateSvc := New(svcDB, zap.New(immediateCore))
 	immediateCtx, immediateCancel := context.WithCancel(context.Background())
 	immediateCancel()
-	svc.RunReaper(immediateCtx, time.Hour, nil)
+	immediateSvc.RunReaper(immediateCtx, time.Hour)
+	if len(immediateObs.FilterMessage("hold reaper started").All()) != 1 {
+		t.Fatalf("expected immediate RunReaper to log start and return")
+	}
 }
 
-// RunReaper logs errors when the database is unavailable.
+// RunReaper logs an error entry through zap when the database is unavailable.
 func TestRunReaperLogsErrors(t *testing.T) {
 	db, err := testsupport.OpenTestDBName("ticket_test_service")
 	if err != nil {
@@ -197,25 +213,25 @@ func TestRunReaperLogsErrors(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	svc := New(db)
+	core, obs := observer.New(zapcore.DebugLevel)
+	svc := New(db, zap.New(core))
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	errCh := make(chan string, 4)
-	go svc.RunReaper(ctx, 10*time.Millisecond, func(format string, args ...any) {
-		select {
-		case errCh <- fmt.Sprintf(format, args...):
-		default:
-		}
-	})
-	select {
-	case msg := <-errCh:
-		if !strings.Contains(msg, "reaper error") {
-			t.Fatalf("unexpected log: %q", msg)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for reaper error log")
+	done := make(chan struct{})
+	go func() {
+		svc.RunReaper(ctx, 10*time.Millisecond)
+		close(done)
+	}()
+
+	entry := waitForLogEntry(t, obs, "hold reaper error", 3*time.Second)
+	if !hasField(entry, "error") {
+		t.Fatalf("reaper error log missing error field: %+v", entry.Context)
 	}
 	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("RunReaper did not stop after cancel")
+	}
 }
 
 // A duplicate request that arrives while the original key is IN_PROGRESS waits

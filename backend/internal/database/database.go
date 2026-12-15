@@ -8,18 +8,30 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+
+	applogger "ticketbooking/internal/logger"
 )
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
 // Connect opens a GORM Postgres connection with sane pool limits and pings it.
-func Connect(databaseURL string) (*gorm.DB, error) {
+// When a zap logger is supplied, SQL errors, slow queries and (at debug level)
+// individual SQL statements are logged through it.
+func Connect(databaseURL string, loggers ...*zap.Logger) (*gorm.DB, error) {
+	var gormLogger logger.Interface = logger.Default.LogMode(logger.Silent)
+	var appLog *zap.Logger
+	if len(loggers) > 0 && loggers[0] != nil {
+		appLog = loggers[0]
+		gormLogger = applogger.GormLogger(appLog)
+	}
+
 	db, err := gorm.Open(postgres.Open(databaseURL), &gorm.Config{
-		Logger:  logger.Default.LogMode(logger.Silent),
+		Logger:  gormLogger,
 		NowFunc: func() time.Time { return time.Now().UTC() },
 	})
 	if err != nil {
@@ -35,6 +47,9 @@ func Connect(databaseURL string) (*gorm.DB, error) {
 	sqlDB.SetConnMaxLifetime(5 * time.Minute)
 
 	if err := sqlDB.Ping(); err != nil {
+		if appLog != nil {
+			appLog.Error("database ping failed", zap.Error(err))
+		}
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 	return db, nil

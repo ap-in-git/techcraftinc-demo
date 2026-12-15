@@ -16,6 +16,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"gorm.io/gorm"
 
 	"ticketbooking/internal/api"
@@ -698,13 +702,10 @@ func TestErrorPathsWithClosedDatabase(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 
-	broken := httptest.NewServer(api.NewRouter(service.New(db)))
+	core, obs := observer.New(zapcore.WarnLevel)
+	obsLogger := zap.New(core)
+	broken := httptest.NewServer(api.NewRouter(service.New(db, obsLogger), obsLogger))
 	defer broken.Close()
-
-	var logBuf bytes.Buffer
-	oldLogOut := log.Writer()
-	log.SetOutput(&logBuf)
-	defer log.SetOutput(oldLogOut)
 
 	cases := []struct {
 		name       string
@@ -739,8 +740,133 @@ func TestErrorPathsWithClosedDatabase(t *testing.T) {
 		})
 	}
 
-	if !strings.Contains(logBuf.String(), "healthz: database unavailable") {
-		t.Fatalf("expected healthz DB error to be logged server-side, got log output: %q", logBuf.String())
+	healthLogs := obs.FilterMessage("health check failed: database unavailable").All()
+	if len(healthLogs) != 1 {
+		t.Fatalf("expected one health check failure log entry, got %d (all logs: %v)", len(healthLogs), obs.All())
+	}
+	healthEntry := healthLogs[0]
+	if healthEntry.Level != zapcore.ErrorLevel {
+		t.Fatalf("health log level = %v, want ERROR", healthEntry.Level)
+	}
+	var hasReqID, hasErr bool
+	for _, f := range healthEntry.Context {
+		if f.Key == "request_id" && f.String != "" {
+			hasReqID = true
+		}
+		if f.Key == "error" {
+			hasErr = true
+		}
+	}
+	if !hasReqID || !hasErr {
+		t.Fatalf("health log missing request_id/error fields: %+v", healthEntry.Context)
+	}
+}
+
+// requestLogger emits one structured line per request with correlation fields
+// (request_id, method, path, status, latency, user_id) and echoes X-Request-Id.
+func TestRequestLoggingAndRequestID(t *testing.T) {
+	core, obs := observer.New(zapcore.InfoLevel)
+	lg := zap.New(core)
+	srv := httptest.NewServer(api.NewRouter(service.New(testDB, lg), lg))
+	defer srv.Close()
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/events/"+eventID, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("X-Request-Id", "test-request-id-123")
+	req.Header.Set("X-User-Id", userAva)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get("X-Request-Id"); got != "test-request-id-123" {
+		t.Fatalf("X-Request-Id response header = %q", got)
+	}
+
+	reqLogs := obs.FilterMessage("http request").All()
+	if len(reqLogs) != 1 {
+		t.Fatalf("expected 1 http request log, got %d", len(reqLogs))
+	}
+	entry := reqLogs[0]
+	if entry.Level != zapcore.InfoLevel {
+		t.Fatalf("request log level = %v, want INFO", entry.Level)
+	}
+	got := map[string]string{}
+	for _, f := range entry.Context {
+		switch f.Type {
+		case zapcore.StringType:
+			got[f.Key] = f.String
+		case zapcore.Int64Type, zapcore.Int32Type:
+			got[f.Key] = fmt.Sprintf("%d", f.Integer)
+		case zapcore.DurationType:
+			got[f.Key] = "present"
+		}
+	}
+	want := map[string]string{
+		"request_id": "test-request-id-123",
+		"method":     "GET",
+		"path":       "/api/events/" + eventID,
+		"user_id":    userAva,
+		"status":     "200",
+		"latency":    "present",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("request log field %s = %q, want %q (fields=%+v)", k, got[k], v, entry.Context)
+		}
+	}
+
+	// Missing X-Request-Id generates a UUID and echoes it.
+	req2, err := http.NewRequest(http.MethodGet, srv.URL+"/api/users", nil)
+	if err != nil {
+		t.Fatalf("new request 2: %v", err)
+	}
+	resp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatalf("request 2: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp2.Body)
+	resp2.Body.Close()
+	genID := resp2.Header.Get("X-Request-Id")
+	if genID == "" {
+		t.Fatalf("expected generated X-Request-Id header")
+	}
+	if _, err := uuid.Parse(genID); err != nil {
+		t.Fatalf("generated request id %q is not a UUID: %v", genID, err)
+	}
+
+	// 4xx responses are logged at WARN with the status field.
+	req3, err := http.NewRequest(http.MethodGet, srv.URL+"/api/events/00000000-0000-4000-8000-000000009999", nil)
+	if err != nil {
+		t.Fatalf("new request 3: %v", err)
+	}
+	resp3, err := client.Do(req3)
+	if err != nil {
+		t.Fatalf("request 3: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp3.Body)
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", resp3.StatusCode)
+	}
+	warnLogs := obs.FilterMessage("http request").FilterLevelExact(zapcore.WarnLevel).All()
+	if len(warnLogs) != 1 {
+		t.Fatalf("expected 1 warn-level request log for the 404, got %d", len(warnLogs))
+	}
+	warnStatus := ""
+	for _, f := range warnLogs[0].Context {
+		if f.Key == "status" {
+			warnStatus = fmt.Sprintf("%d", f.Integer)
+		}
+	}
+	if warnStatus != "404" {
+		t.Fatalf("warn request log status = %q, want 404", warnStatus)
 	}
 }
 

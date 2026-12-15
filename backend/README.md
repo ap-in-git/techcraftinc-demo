@@ -6,6 +6,7 @@ Backend for the concert ticket booking take-home. PostgreSQL runs in a local **p
 
 - Go 1.25, [Gin](https://github.com/gin-gonic/gin) (HTTP), [GORM](https://gorm.io) (database driver)
 - PostgreSQL 16 in podman (`techcraft-postgres`, host port `5433`)
+- Structured logging with [zap](https://github.com/uber-go/zap) + rotating files (lumberjack)
 - No auth — mocked users via `X-User-Id`
 
 ## Quick start
@@ -35,7 +36,10 @@ go run ./cmd/seed -reset    # destructive: TRUNCATE all tables then reseed (loca
 | `DATABASE_URL` | `postgres://ticket:ticket_secret@localhost:5433/ticket_booking?sslmode=disable` | Postgres DSN |
 | `RUN_REAPER` | `true` | Run the background hold-expiry worker |
 | `REAPER_INTERVAL` | `5s` | Reaper tick interval |
-| `APP_ENV` | `development` | Set `production` to silence Gin debug routing logs |
+| `APP_ENV` | `development` | Set `production` for JSON default log format + Gin release mode |
+| `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
+| `LOG_FORMAT` | `console` (`json` in production) | `console` or `json` |
+| `LOG_FILE` | `logs/backend.log` | Rotating file (50 MB × 7 backups, 30 days, gzip). `-` / `off` / `none` disables file output |
 
 ## API
 
@@ -133,6 +137,53 @@ ticket_tiers.remaining = capacity − SUM(qty WHERE order_items.status IN ('HELD
 
 `SELECT * FROM tier_invariant_violations` must return zero rows.
 
+## Logging & request tracing
+
+Logs are structured with **zap** and written to **stdout and a rotating file** (`logs/backend.log` by default, ignored by git). Dev uses a readable console encoder; production defaults to one JSON object per line.
+
+### Request correlation
+
+- Every request gets/keeps an `X-Request-Id` (honoured if the client sends one, otherwise a UUID).
+- The id is **echoed in the response header** `X-Request-Id` and exposed via CORS, so a user-reported failure can be traced by id.
+- The request logger stores a request-scoped logger in `context.Context`; handlers, the booking service, SQL logging and panic recovery all log through it. Every line related to a request therefore carries:
+  `request_id`, `method`, `path`, `route`, `client_ip`, `user_agent`, `user_id`, `idempotency_key`.
+- One `http request` summary line is emitted per request with `status`, `response_bytes` and `latency`: `INFO` for < 400, `WARN` for 4xx (e.g. `409 SOLD_OUT`, `402 PAYMENT_FAILED`), `ERROR` for 5xx.
+
+```json
+{"level":"INFO","ts":"...","caller":"api/middleware.go:71","msg":"http request","request_id":"9f0c...","method":"POST","path":"/api/bookings","route":"/api/bookings","client_ip":"127.0.0.1","user_id":"20000000-...","idempotency_key":"demo-1","status":201,"response_bytes":772,"latency":"12.4ms"}
+```
+
+### Booking lifecycle events
+
+The service logs each state transition with order/correlation fields (all inheriting `request_id`):
+
+| Event | Level | Key fields |
+|---|---|---|
+| `booking reserved` | INFO | `order_id`, `user_id`, `event_id`, `idempotency_key`, `total_cents`, `line_items`, `hold_expires_at` |
+| `booking confirmed` | INFO | `order_id`, `user_id`, `provider_ref`, `order_status=PAID` |
+| `idempotency replay` | INFO | `user_id`, `idempotency_key`, `status` |
+| `idempotency key reused with different payload` | WARN | `user_id`, `idempotency_key` |
+| `idempotency key still in progress` | WARN | `user_id`, `idempotency_key` |
+| `booking rejected: sold out` / `event not found` / `tier not on event` / `quantity exceeds per-order limit` | WARN | `event_id`, `tier_code`, `tier_id`, `requested_qty`, … |
+| `payment declined; hold released` | WARN | `order_id`, `provider_ref`, `failure_reason`, `payment_status=FAILED` |
+| `hold expired before confirm; charge refunded` | WARN | `order_id`, `provider_ref`, `order_status=EXPIRED`, `payment_status=REFUNDED` |
+| `hold reaper expired holds` | INFO | `line_items` |
+| `hold reaper error` | ERROR | `error` |
+| `request failed` (handler 500) | ERROR | `operation`, `error`, plus request fields |
+| `health check failed: database unavailable` | ERROR | underlying ping error (public body stays generic `503`) |
+| `panic recovered` | ERROR | `panic`, `stack` (returns `500 INTERNAL_ERROR`) |
+| `sql error` | ERROR | `error`, `sql`, `rows`, `elapsed` (GORM `ErrRecordNotFound` is not treated as error) |
+| `slow sql` | WARN | `sql`, `rows`, `elapsed`, `threshold` (> 200ms) |
+| `sql` | DEBUG | every statement when `LOG_LEVEL=debug` |
+
+### Failure investigation tips
+
+- Follow one request: `grep '"request_id":"<id>"' logs/backend.log` (or `jq 'select(.request_id=="<id>")'`).
+- Follow one booking: filter by `order_id` or `idempotency_key`.
+- Reaper runs leave `hold reaper started` / `expired holds` / `stopped` lines even without an HTTP request (no `request_id`).
+- Startup failures (DB connect, migration, logger init) are logged via zap before exiting.
+- Log files rotate automatically (lumberjack) so disk usage stays bounded.
+
 ## Tests
 
 Requires the podman Postgres container (API tests use `ticket_test_api`, service tests use `ticket_test_service`, seed tests use `ticket_test_seed`, database tests use `ticket_test_db`, helpers use `ticket_test` — so packages can run in parallel).
@@ -168,12 +219,13 @@ backend/
   cmd/server/main.go              # config, migrate, reaper, graceful shutdown
   cmd/seed/main.go                # standalone seeder CLI (idempotent, optional -reset)
   internal/config/                # env config
+  internal/logger/                # zap setup, context logger, GORM SQL logger
   internal/database/              # GORM connect, embedded schema migrations
     migrations/001_init.sql
   internal/seed/                  # Go/GORM seeding logic + fixed seed IDs
   internal/models/                # GORM models mapped to the schema
   internal/service/               # booking tx, idempotency, payment sim, reaper, catalog
-  internal/api/                   # Gin router + handlers + integration tests
+  internal/api/                   # Gin router + handlers + request-ID/zap middleware + tests
   internal/testsupport/           # test DB helpers
   scripts/db-up.sh                # podman Postgres setup
 ```

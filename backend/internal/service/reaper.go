@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -117,13 +118,19 @@ func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
 	return expired, nil
 }
 
-// RunReaper runs ExpireHoldsOnce on a ticker until ctx is cancelled.
-func (s *Service) RunReaper(ctx context.Context, interval time.Duration, logf func(string, ...any)) {
+// RunReaper runs ExpireHoldsOnce on a ticker until ctx is cancelled, logging
+// ticks that expire holds and any failures through zap.
+func (s *Service) RunReaper(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 5 * time.Second
 	}
+	lg := s.logFor(ctx)
+	lg.Info("hold reaper started", zap.Duration("interval", interval))
+	defer lg.Info("hold reaper stopped")
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -131,13 +138,11 @@ func (s *Service) RunReaper(ctx context.Context, interval time.Duration, logf fu
 		case <-ticker.C:
 			n, err := s.ExpireHoldsOnce(ctx)
 			if err != nil {
-				if logf != nil {
-					logf("reaper error: %v", err)
-				}
+				s.logFor(ctx).Error("hold reaper error", zap.Error(err))
 				continue
 			}
-			if n > 0 && logf != nil {
-				logf("reaper expired %d line item(s)", n)
+			if n > 0 {
+				s.logFor(ctx).Info("hold reaper expired holds", zap.Int("line_items", n))
 			}
 		}
 	}

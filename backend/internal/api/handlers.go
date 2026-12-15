@@ -3,12 +3,13 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
+	applogger "ticketbooking/internal/logger"
 	"ticketbooking/internal/service"
 )
 
@@ -21,8 +22,13 @@ func writeError(c *gin.Context, status int, code, message string) {
 	c.Data(status, "application/json; charset=utf-8", body)
 }
 
-func writeInternal(c *gin.Context, context string, err error) {
-	log.Printf("ERROR %s: %v", context, err)
+func writeInternal(c *gin.Context, operation string, err error) {
+	// Request-scoped logger already carries request_id, method, path and user
+	// fields (see requestLogger middleware).
+	applogger.FromContext(c.Request.Context(), zap.NewNop()).Error("request failed",
+		zap.String("operation", operation),
+		zap.Error(err),
+	)
 	writeError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Unexpected server error.")
 }
 
@@ -30,7 +36,9 @@ func healthHandler(svc *service.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if err := svc.Ping(c.Request.Context()); err != nil {
 			// Log the underlying cause server-side; keep the public body generic.
-			log.Printf("ERROR healthz: database unavailable: %v", err)
+			applogger.FromContext(c.Request.Context(), zap.NewNop()).Error("health check failed: database unavailable",
+				zap.Error(err),
+			)
 			writeError(c, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "Database is not reachable.")
 			return
 		}

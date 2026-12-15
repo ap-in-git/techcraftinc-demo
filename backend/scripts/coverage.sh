@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-packages=(api database models seed service testsupport)
+packages=(api database logger models seed service testsupport)
 for pkg in "${packages[@]}"; do
   go test "./internal/${pkg}" -count=1 -coverpkg=./internal/... -coverprofile="$TMP/cov_${pkg}.out" >/dev/null
 done

@@ -8,3 +8,6 @@ coverage.out
 
 # local env
 .env
+
+# runtime logs
+logs/

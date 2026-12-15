@@ -13,6 +13,9 @@ type Config struct {
 	ReaperInterval time.Duration
 	RunReaper      bool
 	Env            string
+	LogLevel       string
+	LogFormat      string
+	LogFile        string
 }
 
 func getenv(key, fallback string) string {
@@ -39,11 +42,29 @@ func Load() Config {
 		}
 	}
 
+	env := getenv("APP_ENV", "development")
+
+	// Format defaults to json in production, console elsewhere.
+	defaultFormat := "console"
+	if env == "production" {
+		defaultFormat = "json"
+	}
+	logFormat := getenv("LOG_FORMAT", defaultFormat)
+
+	// LOG_FILE defaults to logs/backend.log; set "-" / "off" to disable the file.
+	logFile := "logs/backend.log"
+	if raw, ok := os.LookupEnv("LOG_FILE"); ok {
+		logFile = raw
+	}
+
 	return Config{
 		Port:           getenv("PORT", "8080"),
 		DatabaseURL:    getenv("DATABASE_URL", "postgres://ticket:ticket_secret@localhost:5433/ticket_booking?sslmode=disable"),
 		ReaperInterval: reaperInterval,
 		RunReaper:      runReaper,
-		Env:            getenv("APP_ENV", "development"),
+		Env:            env,
+		LogLevel:       getenv("LOG_LEVEL", "info"),
+		LogFormat:      logFormat,
+		LogFile:        logFile,
 	}
 }

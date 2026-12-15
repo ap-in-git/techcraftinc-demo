@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -11,37 +10,60 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	"ticketbooking/internal/api"
 	"ticketbooking/internal/config"
 	"ticketbooking/internal/database"
+	applogger "ticketbooking/internal/logger"
 	"ticketbooking/internal/service"
 )
 
 func main() {
 	cfg := config.Load()
 
-	db, err := database.Connect(cfg.DatabaseURL)
+	lg, closeLog, err := applogger.New(cfg.LogLevel, cfg.LogFormat, cfg.LogFile)
 	if err != nil {
-		log.Fatalf("database: %v", err)
+		println("logger init failed:", err.Error())
+		os.Exit(1)
+	}
+	defer closeLog()
+
+	fatal := func(msg string, err error) {
+		lg.Error(msg, zap.Error(err))
+		_ = lg.Sync()
+		os.Exit(1)
+	}
+
+	lg.Info("starting ticket booking API",
+		zap.String("env", cfg.Env),
+		zap.String("port", cfg.Port),
+		zap.String("log_level", cfg.LogLevel),
+		zap.String("log_format", cfg.LogFormat),
+		zap.String("log_file", cfg.LogFile),
+	)
+
+	db, err := database.Connect(cfg.DatabaseURL, lg)
+	if err != nil {
+		fatal("database connection failed", err)
 	}
 	if err := database.Migrate(db); err != nil {
-		log.Fatalf("migrate: %v", err)
+		fatal("database migration failed", err)
 	}
-	svc := service.New(db)
+
+	svc := service.New(db, lg)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if cfg.RunReaper {
-		go svc.RunReaper(ctx, cfg.ReaperInterval, log.Printf)
-		log.Printf("hold reaper running every %s", cfg.ReaperInterval)
+		go svc.RunReaper(ctx, cfg.ReaperInterval)
 	}
 
 	if cfg.Env == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
-	router := api.NewRouter(svc)
+	router := api.NewRouter(svc, lg)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
@@ -49,18 +71,27 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("ticket booking API listening on http://localhost:%s", cfg.Port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("listen: %v", err)
-		}
+		lg.Info("http server listening", zap.String("addr", srv.Addr))
+		errCh <- srv.ListenAndServe()
 	}()
 
-	<-ctx.Done()
-	log.Printf("shutting down...")
+	select {
+	case <-ctx.Done():
+		lg.Info("shutdown signal received")
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fatal("http server error", err)
+		}
+		return
+	}
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("shutdown: %v", err)
+		lg.Error("graceful shutdown failed", zap.Error(err))
+	} else {
+		lg.Info("server stopped gracefully")
 	}
 }
