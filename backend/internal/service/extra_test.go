@@ -75,9 +75,8 @@ func TestNormalizeBookingInput(t *testing.T) {
 
 	t.Run("valid input is normalized and sorted by tier id", func(t *testing.T) {
 		in := CreateBookingInput{
-			EventID:      " " + svcEventID + " ",
-			Items:        []ItemInput{{TierID: gaID, Qty: 1}, {TierID: vipID, Qty: 2}},
-			PaymentToken: "ok",
+			EventID: " " + svcEventID + " ",
+			Items:   []ItemInput{{TierID: gaID, Qty: 1}, {TierID: vipID, Qty: 2}},
 		}
 		norm, bad := normalizeBookingInput(in)
 		if bad != nil {
@@ -88,9 +87,6 @@ func TestNormalizeBookingInput(t *testing.T) {
 		}
 		if norm.Items[0].TierID != vipID || norm.Items[0].Qty != 2 || norm.Items[1].TierID != gaID {
 			t.Fatalf("items not sorted by tier id: %+v", norm.Items)
-		}
-		if norm.PaymentToken != "ok" {
-			t.Fatalf("payment token lost: %+v", norm)
 		}
 	})
 
@@ -326,5 +322,8 @@ func TestServiceErrorsOnClosedDB(t *testing.T) {
 		Items:   []ItemInput{{TierID: svcGAID, Qty: 1}},
 	}); err == nil {
 		t.Fatalf("CreateBooking: expected error")
+	}
+	if _, _, err := svc.PayBooking(ctx, svcUserAva, uuid.NewString(), PayBookingInput{}); err == nil {
+		t.Fatalf("PayBooking: expected error")
 	}
 }

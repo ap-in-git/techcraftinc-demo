@@ -50,11 +50,16 @@ var errHoldExpired = errors.New("hold expired")
 
 // Pagination-free list helpers.
 
-// CreateBookingInput is the request body for POST /api/bookings.
+// CreateBookingInput is the request body for POST /api/bookings (reserve only).
 type CreateBookingInput struct {
-	EventID      string      `json:"eventId"`
-	Items        []ItemInput `json:"items"`
-	PaymentToken string      `json:"paymentToken,omitempty"`
+	EventID string      `json:"eventId"`
+	Items   []ItemInput `json:"items"`
+}
+
+// PayBookingInput is the optional request body for
+// POST /api/bookings/:id/payment.
+type PayBookingInput struct {
+	PaymentToken string `json:"paymentToken,omitempty"`
 }
 
 type ItemInput struct {
@@ -68,9 +73,8 @@ type normalizedItem struct {
 }
 
 type normalizedInput struct {
-	EventID      string           `json:"eventId"`
-	Items        []normalizedItem `json:"items"`
-	PaymentToken string           `json:"paymentToken,omitempty"`
+	EventID string           `json:"eventId"`
+	Items   []normalizedItem `json:"items"`
 }
 
 // BookingResponse is the canonical booking view returned by all booking endpoints.
@@ -86,6 +90,7 @@ type BookingResponse struct {
 	CreatedAt  time.Time             `json:"createdAt"`
 	Items      []BookingItemResponse `json:"items"`
 	Payment    *PaymentResponse      `json:"payment,omitempty"`
+	PaymentURL string                `json:"paymentUrl,omitempty"`
 }
 
 type BookingItemResponse struct {
@@ -211,7 +216,7 @@ func normalizeBookingInput(in CreateBookingInput) (*normalizedInput, *apiOutcome
 			items[j], items[j-1] = items[j-1], items[j]
 		}
 	}
-	return &normalizedInput{EventID: eventID, Items: items, PaymentToken: in.PaymentToken}, nil
+	return &normalizedInput{EventID: eventID, Items: items}, nil
 }
 
 // canonicalRequestHash hashes the normalized request so reusing an

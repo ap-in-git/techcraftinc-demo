@@ -7,7 +7,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -146,21 +149,11 @@ func TestReaperExpiresHoldsIdempotently(t *testing.T) {
 
 // Payment succeeds outside the transaction, but the hold expires before
 // confirm: items expire, inventory is restored once, payment is refunded and
-// the idempotency snapshot replays the 410.
+// the payment route returns 410.
 func TestHoldExpiryDuringChargeCompensates(t *testing.T) {
 	resetSvcDB(t)
 
 	svc := New(svcDB)
-	svc.pay = paymentFunc(func(ctx context.Context, orderID string, amountCents int, token string) ChargeResult {
-		// Simulate the hold expiring while the payment provider is responding.
-		if err := svcDB.Exec(
-			`UPDATE order_items SET expires_at = now() - interval '1 second' WHERE order_id = ?`, orderID,
-		).Error; err != nil {
-			t.Errorf("force expiry: %v", err)
-		}
-		return ChargeResult{Success: true, ProviderRef: "sim_" + orderID}
-	})
-
 	input := CreateBookingInput{
 		EventID: svcEventID,
 		Items:   []ItemInput{{TierID: svcGAID, Qty: 2}},
@@ -169,8 +162,30 @@ func TestHoldExpiryDuringChargeCompensates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBooking: %v", err)
 	}
+	if status != http.StatusCreated {
+		t.Fatalf("reserve status = %d, want 201 (body=%s)", status, body)
+	}
+	var reservation BookingResponse
+	if err := json.Unmarshal(body, &reservation); err != nil {
+		t.Fatalf("decode reservation: %v", err)
+	}
+
+	// Simulate the hold expiring while the payment provider is responding.
+	svc.pay = paymentFunc(func(ctx context.Context, orderID string, amountCents int, token string) ChargeResult {
+		if err := svcDB.Exec(
+			`UPDATE order_items SET expires_at = now() - interval '1 second' WHERE order_id = ?`, orderID,
+		).Error; err != nil {
+			t.Errorf("force expiry: %v", err)
+		}
+		return ChargeResult{Success: true, ProviderRef: "sim_" + orderID}
+	})
+
+	status, body, err = svc.PayBooking(context.Background(), svcUserAva, reservation.ID, PayBookingInput{})
+	if err != nil {
+		t.Fatalf("PayBooking: %v", err)
+	}
 	if status != http.StatusGone {
-		t.Fatalf("status = %d, want 410 (body=%s)", status, body)
+		t.Fatalf("pay status = %d, want 410 (body=%s)", status, body)
 	}
 	var env ErrorEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
@@ -196,28 +211,206 @@ func TestHoldExpiryDuringChargeCompensates(t *testing.T) {
 			t.Fatalf("outbox %s events = %d, want 1", evt, got)
 		}
 	}
-	if got := svcScalar(t, `SELECT count(*) FROM idempotency_keys WHERE user_id = ? AND key = 'expire-during-charge' AND status = 'COMPLETED' AND response_status = 410`, svcUserAva); got != 1 {
-		t.Fatalf("idempotency key snapshot not stored as 410")
+	if got := svcScalar(t, `SELECT count(*) FROM idempotency_keys WHERE user_id = ? AND key = 'expire-during-charge' AND status = 'COMPLETED' AND response_status = 201`, svcUserAva); got != 1 {
+		t.Fatalf("creation idempotency snapshot should remain the 201 reservation")
 	}
 	requireInvariant(t)
 
-	// Replaying the same key returns the same 410 and does not create a new order.
+	// Creation-key replay returns the original 201 PENDING_PAYMENT reservation.
 	status2, body2, err := svc.CreateBooking(context.Background(), svcUserAva, "expire-during-charge", input)
 	if err != nil {
 		t.Fatalf("replay CreateBooking: %v", err)
 	}
-	if status2 != http.StatusGone {
-		t.Fatalf("replay status = %d, want 410", status2)
+	if status2 != http.StatusCreated {
+		t.Fatalf("creation replay status = %d, want 201", status2)
 	}
-	var env2 ErrorEnvelope
-	if err := json.Unmarshal(body2, &env2); err != nil || env2.Error.Code != "HOLD_EXPIRED" {
-		t.Fatalf("replay body unexpected: %s (err=%v)", body2, err)
+	var replay BookingResponse
+	if err := json.Unmarshal(body2, &replay); err != nil || replay.ID != reservation.ID || replay.Status != "PENDING_PAYMENT" {
+		t.Fatalf("unexpected creation replay: %+v err=%v", replay, err)
+	}
+
+	// Paying the now-expired booking returns 410 and does not create anything.
+	status3, body3, err := svc.PayBooking(context.Background(), svcUserAva, reservation.ID, PayBookingInput{})
+	if err != nil {
+		t.Fatalf("replay PayBooking: %v", err)
+	}
+	if status3 != http.StatusGone {
+		t.Fatalf("pay replay status = %d, want 410 (body=%s)", status3, body3)
 	}
 	if got := svcScalar(t, `SELECT count(*) FROM orders`); got != 1 {
 		t.Fatalf("orders after replay = %d, want 1", got)
 	}
 	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
 		t.Fatalf("remaining after replay = %d, want 650", got)
+	}
+	requireInvariant(t)
+}
+
+// A hold that elapsed before the payment route was called is released without
+// charging: payment VOIDED, order EXPIRED, items EXPIRED, 410.
+func TestPayBookingAfterHoldExpired(t *testing.T) {
+	resetSvcDB(t)
+
+	svc := New(svcDB)
+	var chargeCalls atomic.Int32
+	svc.pay = paymentFunc(func(ctx context.Context, orderID string, amountCents int, token string) ChargeResult {
+		chargeCalls.Add(1)
+		return ChargeResult{Success: true, ProviderRef: "sim_" + orderID}
+	})
+
+	input := CreateBookingInput{EventID: svcEventID, Items: []ItemInput{{TierID: svcGAID, Qty: 2}}}
+	status, body, err := svc.CreateBooking(context.Background(), svcUserAva, "expired-before-pay", input)
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("reserve status=%d err=%v body=%s", status, err, body)
+	}
+	var reservation BookingResponse
+	if err := json.Unmarshal(body, &reservation); err != nil {
+		t.Fatalf("decode reservation: %v", err)
+	}
+	if err := svcDB.Exec(`UPDATE order_items SET expires_at = now() - interval '1 second' WHERE order_id = ?`, reservation.ID).Error; err != nil {
+		t.Fatalf("expire hold: %v", err)
+	}
+
+	status, body, err = svc.PayBooking(context.Background(), svcUserAva, reservation.ID, PayBookingInput{})
+	if err != nil {
+		t.Fatalf("PayBooking: %v", err)
+	}
+	if status != http.StatusGone {
+		t.Fatalf("status = %d, want 410 (body=%s)", status, body)
+	}
+	if got := chargeCalls.Load(); got != 0 {
+		t.Fatalf("charge called %d times for expired hold, want 0", got)
+	}
+	if got := svcScalar(t, `SELECT count(*) FROM payments WHERE status = 'VOIDED'`); got != 1 {
+		t.Fatalf("VOIDED payments = %d, want 1", got)
+	}
+	if got := svcScalar(t, `SELECT count(*) FROM orders WHERE status = 'EXPIRED'`); got != 1 {
+		t.Fatalf("EXPIRED orders = %d, want 1", got)
+	}
+	if got := svcScalar(t, `SELECT count(*) FROM order_items WHERE status = 'EXPIRED'`); got != 1 {
+		t.Fatalf("EXPIRED items = %d, want 1", got)
+	}
+	if got := svcScalar(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.expired'`); got != 1 {
+		t.Fatalf("order.expired events = %d, want 1", got)
+	}
+	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+		t.Fatalf("remaining = %d, want 650", got)
+	}
+	requireInvariant(t)
+}
+
+// Concurrent payment attempts for the same booking are serialized by the
+// payment claim: exactly one provider charge happens and every caller sees the
+// same final outcome (200 PAID or 402 PAYMENT_FAILED).
+func TestConcurrentPaymentsSingleCharge(t *testing.T) {
+	resetSvcDB(t)
+
+	svc := New(svcDB)
+	var chargeCalls atomic.Int32
+	svc.pay = paymentFunc(func(ctx context.Context, orderID string, amountCents int, token string) ChargeResult {
+		chargeCalls.Add(1)
+		time.Sleep(25 * time.Millisecond) // widen the race window
+		if token == "fail" {
+			return ChargeResult{Success: false, ProviderRef: "sim_" + orderID, FailureReason: "Simulated card decline"}
+		}
+		return ChargeResult{Success: true, ProviderRef: "sim_" + orderID}
+	})
+
+	status, body, err := svc.CreateBooking(context.Background(), svcUserAva, "concurrent-pay", CreateBookingInput{
+		EventID: svcEventID,
+		Items:   []ItemInput{{TierID: svcGAID, Qty: 1}},
+	})
+	if err != nil || status != http.StatusCreated {
+		t.Fatalf("reserve status=%d err=%v body=%s", status, err, body)
+	}
+	var reservation BookingResponse
+	if err := json.Unmarshal(body, &reservation); err != nil {
+		t.Fatalf("decode reservation: %v", err)
+	}
+
+	tokens := []string{"ok", "fail", "ok", "fail", "ok", "fail"}
+	type result struct {
+		status int
+		body   []byte
+		err    error
+	}
+	results := make([]result, len(tokens))
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i, tok := range tokens {
+		wg.Add(1)
+		go func(i int, tok string) {
+			defer wg.Done()
+			<-start
+			st, b, err := svc.PayBooking(context.Background(), svcUserAva, reservation.ID, PayBookingInput{PaymentToken: tok})
+			results[i] = result{st, b, err}
+		}(i, tok)
+	}
+	close(start)
+	wg.Wait()
+
+	if got := chargeCalls.Load(); got != 1 {
+		t.Fatalf("provider charge called %d times, want exactly 1", got)
+	}
+	orderStatus := ""
+	if err := svcDB.Raw(`SELECT status FROM orders WHERE id = ?`, reservation.ID).Scan(&orderStatus).Error; err != nil {
+		t.Fatalf("order status: %v", err)
+	}
+	for i, r := range results {
+		if r.err != nil {
+			t.Fatalf("payment %d error: %v", i, r.err)
+		}
+		switch orderStatus {
+		case "PAID":
+			if r.status != http.StatusOK {
+				t.Fatalf("payment %d status = %d, want 200 (body=%s)", i, r.status, r.body)
+			}
+			var b BookingResponse
+			if err := json.Unmarshal(r.body, &b); err != nil || b.ID != reservation.ID || b.Status != "PAID" {
+				t.Fatalf("payment %d unexpected body: %s (err=%v)", i, r.body, err)
+			}
+		case "PAYMENT_FAILED":
+			if r.status != http.StatusPaymentRequired {
+				t.Fatalf("payment %d status = %d, want 402 (body=%s)", i, r.status, r.body)
+			}
+		default:
+			t.Fatalf("unexpected final order status %q", orderStatus)
+		}
+	}
+
+	switch orderStatus {
+	case "PAID":
+		if got := svcScalar(t, `SELECT count(*) FROM payments WHERE status = 'SUCCEEDED'`); got != 1 {
+			t.Fatalf("SUCCEEDED payments = %d, want 1", got)
+		}
+		if got := svcScalar(t, `SELECT count(*) FROM order_items WHERE status = 'CONFIRMED'`); got != 1 {
+			t.Fatalf("CONFIRMED items = %d, want 1", got)
+		}
+		if got := svcScalar(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.paid'`); got != 1 {
+			t.Fatalf("order.paid events = %d, want 1", got)
+		}
+		if got := svcScalar(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.payment_failed'`); got != 0 {
+			t.Fatalf("order.payment_failed events = %d, want 0", got)
+		}
+		if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 649 {
+			t.Fatalf("remaining = %d, want 649", got)
+		}
+	case "PAYMENT_FAILED":
+		if got := svcScalar(t, `SELECT count(*) FROM payments WHERE status = 'FAILED'`); got != 1 {
+			t.Fatalf("FAILED payments = %d, want 1", got)
+		}
+		if got := svcScalar(t, `SELECT count(*) FROM order_items WHERE status = 'RELEASED'`); got != 1 {
+			t.Fatalf("RELEASED items = %d, want 1", got)
+		}
+		if got := svcScalar(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.payment_failed'`); got != 1 {
+			t.Fatalf("order.payment_failed events = %d, want 1", got)
+		}
+		if got := svcScalar(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.paid'`); got != 0 {
+			t.Fatalf("order.paid events = %d, want 0", got)
+		}
+		if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+			t.Fatalf("remaining = %d, want 650", got)
+		}
 	}
 	requireInvariant(t)
 }

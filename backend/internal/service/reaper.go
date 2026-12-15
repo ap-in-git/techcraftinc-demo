@@ -93,9 +93,17 @@ func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
 			).Error; err != nil {
 				return err
 			}
+			// A payment attempt that was mid-flight when the hold expired is
+			// compensated (the simulated provider has no real void semantics).
+			if err := tx.Exec(
+				`UPDATE payments SET status = 'REFUNDED', updated_at = now()
+				 WHERE order_id = ? AND status = 'PROCESSING'`, orderID,
+			).Error; err != nil {
+				return err
+			}
 			expiredBody, _ := json.Marshal(ErrorEnvelope{Error: ErrorBody{
 				Code:    "HOLD_EXPIRED",
-				Message: "Your reservation expired before payment completed.",
+				Message: "Your reservation expired before payment was completed.",
 			}})
 			if err := tx.Exec(
 				`UPDATE idempotency_keys

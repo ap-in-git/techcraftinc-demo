@@ -72,15 +72,24 @@ type item struct {
 	Qty    int    `json:"qty"`
 }
 
-func bookingBody(event string, token string, items ...item) map[string]any {
-	body := map[string]any{
+func bookingBody(event string, items ...item) map[string]any {
+	return map[string]any{
 		"eventId": event,
 		"items":   items,
 	}
-	if token != "" {
-		body["paymentToken"] = token
+}
+
+func paymentBody(token string) map[string]any {
+	if token == "" {
+		return map[string]any{}
 	}
-	return body
+	return map[string]any{"paymentToken": token}
+}
+
+// payBooking calls POST /api/bookings/:id/payment and returns status + body.
+func payBooking(t *testing.T, userID, bookingID, token string) (int, []byte) {
+	t.Helper()
+	return do(t, http.MethodPost, "/api/bookings/"+bookingID+"/payment", userID, "", paymentBody(token))
 }
 
 func doRaw(method, path, userID, idemKey string, body any) (int, []byte, error) {
@@ -237,10 +246,10 @@ func TestHealthAndCatalog(t *testing.T) {
 	}
 }
 
-func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
+func TestCreateBookingReservePayAndIdempotentReplay(t *testing.T) {
 	resetDB(t)
 
-	body := bookingBody(eventID, "", item{TierID: gaTierID, Qty: 2})
+	body := bookingBody(eventID, item{TierID: gaTierID, Qty: 2})
 	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "key-success-1", body)
 	if status != http.StatusCreated {
 		t.Fatalf("status = %d body=%s", status, respBody)
@@ -249,41 +258,103 @@ func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
 	if err := json.Unmarshal(respBody, &booking); err != nil {
 		t.Fatalf("decode booking: %v", err)
 	}
-	if booking.Status != "PAID" || booking.TotalCents != 2000 || booking.Currency != "USD" {
-		t.Fatalf("unexpected booking: %+v", booking)
+	if booking.Status != "PENDING_PAYMENT" || booking.TotalCents != 2000 || booking.Currency != "USD" {
+		t.Fatalf("unexpected reservation: %+v", booking)
 	}
-	if len(booking.Items) != 1 || booking.Items[0].Status != "CONFIRMED" ||
+	if booking.PaymentURL != "/api/bookings/"+booking.ID+"/payment" {
+		t.Fatalf("paymentUrl = %q, want /api/bookings/%s/payment", booking.PaymentURL, booking.ID)
+	}
+	if len(booking.Items) != 1 || booking.Items[0].Status != "HELD" ||
 		booking.Items[0].TierCode != "GA" || booking.Items[0].LineTotalCents != 2000 {
 		t.Fatalf("unexpected items: %+v", booking.Items)
 	}
-	if booking.Payment == nil || booking.Payment.Status != "SUCCEEDED" || booking.Payment.ProviderRef == nil {
+	if booking.Payment == nil || booking.Payment.Status != "PENDING" {
 		t.Fatalf("unexpected payment: %+v", booking.Payment)
 	}
 	if got := remaining(t); got != 648 {
-		t.Fatalf("GA remaining = %d, want 648", got)
+		t.Fatalf("event remaining = %d, want 648 after reserve", got)
 	}
-	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
-		t.Fatalf("orders = %d, want 1", n)
+	if n := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PENDING_PAYMENT'`); n != 1 {
+		t.Fatalf("pending orders = %d, want 1", n)
 	}
-	if n := scalarInt(t, `SELECT count(*) FROM payments`); n != 1 {
-		t.Fatalf("payments = %d, want 1", n)
+	if n := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'PENDING'`); n != 1 {
+		t.Fatalf("pending payments = %d, want 1", n)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.paid'`); n != 0 {
+		t.Fatalf("order.paid outbox events before payment = %d, want 0", n)
+	}
+	assertInvariant(t)
+
+	// Reserve must not charge: no payment route call yet means no provider ref.
+	if n := scalarInt(t, `SELECT count(*) FROM payments WHERE provider_ref IS NOT NULL`); n != 0 {
+		t.Fatalf("provider_ref set before payment route: %d", n)
+	}
+
+	// Pay via the separate route.
+	status, respBody = payBooking(t, userAva, booking.ID, "")
+	if status != http.StatusOK {
+		t.Fatalf("payment status = %d body=%s", status, respBody)
+	}
+	var paid service.BookingResponse
+	if err := json.Unmarshal(respBody, &paid); err != nil {
+		t.Fatalf("decode paid booking: %v", err)
+	}
+	if paid.ID != booking.ID || paid.Status != "PAID" || paid.PaidAt == nil {
+		t.Fatalf("unexpected paid booking: %+v", paid)
+	}
+	if paid.PaymentURL != "" {
+		t.Fatalf("paid booking should not expose paymentUrl, got %q", paid.PaymentURL)
+	}
+	if len(paid.Items) != 2 && len(paid.Items) != 1 {
+		t.Fatalf("unexpected items: %+v", paid.Items)
+	}
+	if paid.Items[0].Status != "CONFIRMED" {
+		t.Fatalf("item not confirmed: %+v", paid.Items[0])
+	}
+	if paid.Payment == nil || paid.Payment.Status != "SUCCEEDED" || paid.Payment.ProviderRef == nil {
+		t.Fatalf("unexpected payment: %+v", paid.Payment)
+	}
+	if got := remaining(t); got != 648 {
+		t.Fatalf("event remaining after pay = %d, want 648", got)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PAID'`); n != 1 {
+		t.Fatalf("paid orders = %d, want 1", n)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'SUCCEEDED'`); n != 1 {
+		t.Fatalf("succeeded payments = %d, want 1", n)
 	}
 	if n := scalarInt(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.paid'`); n != 1 {
 		t.Fatalf("order.paid outbox events = %d, want 1", n)
 	}
 	assertInvariant(t)
 
-	// Replay: same key + same payload -> same snapshot, no new order or charge.
+	// Paying an already-paid booking is idempotent: 200, same booking, no second charge.
+	status, respBody = payBooking(t, userAva, booking.ID, "")
+	if status != http.StatusOK {
+		t.Fatalf("replay payment status = %d body=%s", status, respBody)
+	}
+	var paidAgain service.BookingResponse
+	if err := json.Unmarshal(respBody, &paidAgain); err != nil || paidAgain.ID != booking.ID || paidAgain.Status != "PAID" {
+		t.Fatalf("unexpected payment replay: %+v err=%v", paidAgain, err)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM payments`); n != 1 {
+		t.Fatalf("payments after pay replay = %d, want 1", n)
+	}
+	if got := remaining(t); got != 648 {
+		t.Fatalf("remaining after pay replay = %d, want 648", got)
+	}
+
+	// Creation key replay returns the stored PENDING_PAYMENT reservation snapshot.
 	status2, respBody2 := do(t, http.MethodPost, "/api/bookings", userAva, "key-success-1", body)
 	if status2 != http.StatusCreated {
-		t.Fatalf("replay status = %d body=%s", status2, respBody2)
+		t.Fatalf("creation replay status = %d body=%s", status2, respBody2)
 	}
 	var replay service.BookingResponse
 	if err := json.Unmarshal(respBody2, &replay); err != nil {
 		t.Fatalf("decode replay: %v", err)
 	}
-	if replay.ID != booking.ID {
-		t.Fatalf("replay booking id = %s, want %s", replay.ID, booking.ID)
+	if replay.ID != booking.ID || replay.Status != "PENDING_PAYMENT" {
+		t.Fatalf("creation replay = id %s status %s, want %s/PENDING_PAYMENT", replay.ID, replay.Status, booking.ID)
 	}
 	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
 		t.Fatalf("orders after replay = %d, want 1", n)
@@ -291,14 +362,15 @@ func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
 	if n := scalarInt(t, `SELECT count(*) FROM payments`); n != 1 {
 		t.Fatalf("payments after replay = %d, want 1", n)
 	}
-	if got := remaining(t); got != 648 {
-		t.Fatalf("GA remaining after replay = %d, want 648", got)
-	}
 
-	// GET booking and list user bookings.
+	// GET booking shows current state (PAID); user bookings returns it too.
 	status, respBody = do(t, http.MethodGet, "/api/bookings/"+booking.ID, "", "", nil)
 	if status != http.StatusOK {
 		t.Fatalf("get booking status = %d body=%s", status, respBody)
+	}
+	var fetched service.BookingResponse
+	if err := json.Unmarshal(respBody, &fetched); err != nil || fetched.Status != "PAID" {
+		t.Fatalf("get booking = %+v err=%v", fetched, err)
 	}
 	status, respBody = do(t, http.MethodGet, "/api/users/"+userAva+"/bookings", "", "", nil)
 	if status != http.StatusOK {
@@ -313,9 +385,9 @@ func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
 		t.Fatalf("unknown booking status = %d, want 404", status)
 	}
 
-	// Same key with a different payload -> 422, nothing changes.
+	// Same creation key with a different payload -> 422, nothing changes.
 	status, respBody = do(t, http.MethodPost, "/api/bookings", userAva, "key-success-1",
-		bookingBody(eventID, "", item{TierID: gaTierID, Qty: 3}))
+		bookingBody(eventID, item{TierID: gaTierID, Qty: 3}))
 	if status != http.StatusUnprocessableEntity || errCode(t, respBody) != "IDEMPOTENCY_KEY_REUSED" {
 		t.Fatalf("reused key status = %d body=%s", status, respBody)
 	}
@@ -323,14 +395,13 @@ func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
 		t.Fatalf("orders after reused key = %d, want 1", n)
 	}
 	if got := remaining(t); got != 648 {
-		t.Fatalf("GA remaining after reused key = %d, want 648", got)
+		t.Fatalf("remaining after reused key = %d, want 648", got)
 	}
 }
-
 func TestConcurrentIdempotentRequests(t *testing.T) {
 	resetDB(t)
 
-	body := bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1})
+	body := bookingBody(eventID, item{TierID: gaTierID, Qty: 1})
 	const n = 12
 	type result struct {
 		status int
@@ -365,6 +436,9 @@ func TestConcurrentIdempotentRequests(t *testing.T) {
 			if err := json.Unmarshal(r.body, &b); err != nil {
 				t.Fatalf("request %d decode: %v body=%s", i, err, r.body)
 			}
+			if b.Status != "PENDING_PAYMENT" {
+				t.Fatalf("request %d status = %s, want PENDING_PAYMENT", i, b.Status)
+			}
 			ids[b.ID] = struct{}{}
 		case http.StatusConflict:
 			if errCode(t, r.body) != "IDEMPOTENCY_IN_PROGRESS" {
@@ -380,18 +454,17 @@ func TestConcurrentIdempotentRequests(t *testing.T) {
 	if len(ids) != 1 {
 		t.Fatalf("expected exactly one distinct booking id, got %d (%v)", len(ids), ids)
 	}
-	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 1 {
-		t.Fatalf("orders = %d, want 1", got)
+	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PENDING_PAYMENT'`); got != 1 {
+		t.Fatalf("pending orders = %d, want 1", got)
 	}
-	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'SUCCEEDED'`); got != 1 {
-		t.Fatalf("succeeded payments = %d, want 1", got)
+	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'PENDING'`); got != 1 {
+		t.Fatalf("pending payments = %d, want 1", got)
 	}
 	if got := remaining(t); got != 649 {
-		t.Fatalf("GA remaining = %d, want 649", got)
+		t.Fatalf("event remaining = %d, want 649", got)
 	}
 	assertInvariant(t)
 }
-
 func TestNoOversellUnderConcurrency(t *testing.T) {
 	resetDB(t)
 	if err := testsupport.SetEventCapacity(testDB, 10); err != nil {
@@ -408,7 +481,7 @@ func TestNoOversellUnderConcurrency(t *testing.T) {
 		users[i] = uid
 	}
 
-	body := bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1})
+	body := bookingBody(eventID, item{TierID: gaTierID, Qty: 1})
 	statuses := make([]int, n)
 	bodies := make([][]byte, n)
 	errs := make([]error, n)
@@ -447,14 +520,14 @@ func TestNoOversellUnderConcurrency(t *testing.T) {
 	if got := remaining(t); got != 0 {
 		t.Fatalf("GA remaining = %d, want 0", got)
 	}
-	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PAID'`); got != 10 {
-		t.Fatalf("PAID orders = %d, want 10", got)
+	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PENDING_PAYMENT'`); got != 10 {
+		t.Fatalf("pending orders = %d, want 10", got)
 	}
-	if got := scalarInt(t, `SELECT count(*) FROM order_items WHERE status = 'CONFIRMED'`); got != 10 {
-		t.Fatalf("CONFIRMED items = %d, want 10", got)
+	if got := scalarInt(t, `SELECT count(*) FROM order_items WHERE status = 'HELD'`); got != 10 {
+		t.Fatalf("HELD items = %d, want 10", got)
 	}
-	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'SUCCEEDED'`); got != 10 {
-		t.Fatalf("SUCCEEDED payments = %d, want 10", got)
+	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'PENDING'`); got != 10 {
+		t.Fatalf("PENDING payments = %d, want 10", got)
 	}
 	assertInvariant(t)
 }
@@ -475,7 +548,7 @@ func TestNoOversellWithQuantityGreaterThanOne(t *testing.T) {
 		users[i] = uid
 	}
 
-	body := bookingBody(eventID, "", item{TierID: gaTierID, Qty: 2})
+	body := bookingBody(eventID, item{TierID: gaTierID, Qty: 2})
 	statuses := make([]int, n)
 	errs := make([]error, n)
 	start := make(chan struct{})
@@ -511,8 +584,8 @@ func TestNoOversellWithQuantityGreaterThanOne(t *testing.T) {
 	if got := remaining(t); got != 1 {
 		t.Fatalf("GA remaining = %d, want 1", got)
 	}
-	if got := scalarInt(t, `SELECT COALESCE(SUM(qty), 0) FROM order_items WHERE status = 'CONFIRMED'`); got != 4 {
-		t.Fatalf("confirmed qty = %d, want 4", got)
+	if got := scalarInt(t, `SELECT COALESCE(SUM(qty), 0) FROM order_items WHERE status = 'HELD'`); got != 4 {
+		t.Fatalf("held qty = %d, want 4", got)
 	}
 	assertInvariant(t)
 }
@@ -523,8 +596,8 @@ func TestMultiTierBookingAndAtomicRollback(t *testing.T) {
 		t.Fatalf("set event capacity: %v", err)
 	}
 
-	// Success: 2 VIP + 1 GA = 21000 cents, 3 tickets from the event pool.
-	body := bookingBody(eventID, "", item{TierID: vipTierID, Qty: 2}, item{TierID: gaTierID, Qty: 1})
+	// Reserve 2 VIP + 1 GA = 21000 cents, 3 tickets from the event pool.
+	body := bookingBody(eventID, item{TierID: vipTierID, Qty: 2}, item{TierID: gaTierID, Qty: 1})
 	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "multi-ok", body)
 	if status != http.StatusCreated {
 		t.Fatalf("status = %d body=%s", status, respBody)
@@ -533,12 +606,12 @@ func TestMultiTierBookingAndAtomicRollback(t *testing.T) {
 	if err := json.Unmarshal(respBody, &booking); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if booking.TotalCents != 21000 || len(booking.Items) != 2 {
-		t.Fatalf("unexpected booking total=%d items=%d", booking.TotalCents, len(booking.Items))
+	if booking.Status != "PENDING_PAYMENT" || booking.TotalCents != 21000 || len(booking.Items) != 2 {
+		t.Fatalf("unexpected reservation status=%s total=%d items=%d", booking.Status, booking.TotalCents, len(booking.Items))
 	}
 	for _, it := range booking.Items {
-		if it.Status != "CONFIRMED" {
-			t.Fatalf("item not confirmed: %+v", it)
+		if it.Status != "HELD" {
+			t.Fatalf("item not held: %+v", it)
 		}
 	}
 	if got := remaining(t); got != 1 {
@@ -546,8 +619,26 @@ func TestMultiTierBookingAndAtomicRollback(t *testing.T) {
 	}
 	assertInvariant(t)
 
+	// Pay for the multi-tier reservation -> 200 PAID, all items confirmed.
+	status, respBody = payBooking(t, userAva, booking.ID, "")
+	if status != http.StatusOK {
+		t.Fatalf("payment status = %d body=%s", status, respBody)
+	}
+	var paid service.BookingResponse
+	if err := json.Unmarshal(respBody, &paid); err != nil || paid.Status != "PAID" {
+		t.Fatalf("paid booking = %+v err=%v", paid, err)
+	}
+	for _, it := range paid.Items {
+		if it.Status != "CONFIRMED" {
+			t.Fatalf("item not confirmed: %+v", it)
+		}
+	}
+	if got := remaining(t); got != 1 {
+		t.Fatalf("event remaining after pay = %d, want 1", got)
+	}
+
 	// Failure: 1 VIP + 2 GA = 3 tickets, only 1 left -> 409, nothing reserved.
-	body2 := bookingBody(eventID, "", item{TierID: vipTierID, Qty: 1}, item{TierID: gaTierID, Qty: 2})
+	body2 := bookingBody(eventID, item{TierID: vipTierID, Qty: 1}, item{TierID: gaTierID, Qty: 2})
 	status, respBody = do(t, http.MethodPost, "/api/bookings", userKenji, "multi-fail", body2)
 	if status != http.StatusConflict || errCode(t, respBody) != "SOLD_OUT" {
 		t.Fatalf("status=%d body=%s", status, respBody)
@@ -566,20 +657,32 @@ func TestMultiTierBookingAndAtomicRollback(t *testing.T) {
 	}
 	assertInvariant(t)
 }
-
 func TestPaymentFailureReleasesInventoryAndReplays(t *testing.T) {
 	resetDB(t)
 	if err := testsupport.SetEventCapacity(testDB, 5); err != nil {
 		t.Fatalf("set capacity: %v", err)
 	}
 
-	body := bookingBody(eventID, "fail", item{TierID: gaTierID, Qty: 2})
+	body := bookingBody(eventID, item{TierID: gaTierID, Qty: 2})
 	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "pay-fail-1", body)
+	if status != http.StatusCreated {
+		t.Fatalf("reserve status=%d body=%s", status, respBody)
+	}
+	var booking service.BookingResponse
+	if err := json.Unmarshal(respBody, &booking); err != nil {
+		t.Fatalf("decode reservation: %v", err)
+	}
+	if got := remaining(t); got != 3 {
+		t.Fatalf("remaining after reserve = %d, want 3", got)
+	}
+
+	// Payment decline via the payment route.
+	status, respBody = payBooking(t, userAva, booking.ID, "fail")
 	if status != http.StatusPaymentRequired || errCode(t, respBody) != "PAYMENT_FAILED" {
-		t.Fatalf("status=%d body=%s", status, respBody)
+		t.Fatalf("payment status=%d body=%s", status, respBody)
 	}
 	if got := remaining(t); got != 5 {
-		t.Fatalf("GA remaining = %d, want 5 (release restores inventory)", got)
+		t.Fatalf("event remaining = %d, want 5 (release restores inventory)", got)
 	}
 	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PAYMENT_FAILED'`); got != 1 {
 		t.Fatalf("failed orders = %d, want 1", got)
@@ -592,30 +695,122 @@ func TestPaymentFailureReleasesInventoryAndReplays(t *testing.T) {
 	}
 	assertInvariant(t)
 
-	// Replaying the failed key returns the same 402 snapshot, no new order, no restore twice.
-	status, respBody2 := do(t, http.MethodPost, "/api/bookings", userAva, "pay-fail-1", body)
-	if status != http.StatusPaymentRequired || errCode(t, respBody2) != "PAYMENT_FAILED" {
-		t.Fatalf("replay status=%d body=%s", status, respBody2)
+	// Creation key replay returns the original reservation snapshot; state stays FAILED.
+	status, respBody = do(t, http.MethodPost, "/api/bookings", userAva, "pay-fail-1", body)
+	if status != http.StatusCreated {
+		t.Fatalf("creation replay status=%d body=%s", status, respBody)
+	}
+	var replay service.BookingResponse
+	if err := json.Unmarshal(respBody, &replay); err != nil || replay.ID != booking.ID || replay.Status != "PENDING_PAYMENT" {
+		t.Fatalf("unexpected creation replay: %+v err=%v", replay, err)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'FAILED'`); got != 1 {
+		t.Fatalf("payment state changed by creation replay")
 	}
 	if got := remaining(t); got != 5 {
-		t.Fatalf("GA remaining after replay = %d, want 5", got)
-	}
-	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 1 {
-		t.Fatalf("orders after replay = %d, want 1", got)
+		t.Fatalf("remaining after creation replay = %d, want 5", got)
 	}
 
-	// Retrying with a fresh key succeeds and consumes inventory normally.
-	status, respBody = do(t, http.MethodPost, "/api/bookings", userAva, "pay-ok-2",
-		bookingBody(eventID, "", item{TierID: gaTierID, Qty: 2}))
+	// Retrying payment on a failed booking replays 402 with no state change.
+	status, respBody = payBooking(t, userAva, booking.ID, "")
+	if status != http.StatusPaymentRequired || errCode(t, respBody) != "PAYMENT_FAILED" {
+		t.Fatalf("failed-booking payment retry status=%d body=%s", status, respBody)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 1 {
+		t.Fatalf("orders after payment retry = %d, want 1", got)
+	}
+	if got := remaining(t); got != 5 {
+		t.Fatalf("remaining after payment retry = %d, want 5", got)
+	}
+
+	// A fresh reservation + successful payment works normally.
+	status, respBody = do(t, http.MethodPost, "/api/bookings", userAva, "pay-ok-2", body)
 	if status != http.StatusCreated {
-		t.Fatalf("retry status=%d body=%s", status, respBody)
+		t.Fatalf("new reserve status=%d body=%s", status, respBody)
+	}
+	var booking2 service.BookingResponse
+	if err := json.Unmarshal(respBody, &booking2); err != nil {
+		t.Fatalf("decode second reservation: %v", err)
 	}
 	if got := remaining(t); got != 3 {
-		t.Fatalf("GA remaining = %d, want 3", got)
+		t.Fatalf("remaining after new reserve = %d, want 3", got)
+	}
+	status, respBody = payBooking(t, userAva, booking2.ID, "")
+	if status != http.StatusOK {
+		t.Fatalf("new payment status=%d body=%s", status, respBody)
+	}
+	var paid service.BookingResponse
+	if err := json.Unmarshal(respBody, &paid); err != nil || paid.Status != "PAID" {
+		t.Fatalf("unexpected paid booking: %+v err=%v", paid, err)
+	}
+	if got := remaining(t); got != 3 {
+		t.Fatalf("remaining after successful payment = %d, want 3", got)
 	}
 	assertInvariant(t)
 }
 
+// Payment route validation, ownership and malformed body handling.
+func TestPaymentRouteValidationAndOwnership(t *testing.T) {
+	resetDB(t)
+
+	// Reserve a booking for Ava.
+	body := bookingBody(eventID, item{TierID: gaTierID, Qty: 1})
+	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "own-key", body)
+	if status != http.StatusCreated {
+		t.Fatalf("reserve status=%d body=%s", status, respBody)
+	}
+	var b service.BookingResponse
+	if err := json.Unmarshal(respBody, &b); err != nil {
+		t.Fatalf("decode reservation: %v", err)
+	}
+
+	cases := []struct {
+		name       string
+		path       string
+		userID     string
+		body       any
+		wantStatus int
+		wantCode   string
+	}{
+		{"missing user", "/api/bookings/" + b.ID + "/payment", "", map[string]any{}, 400, "USER_REQUIRED"},
+		{"malformed user", "/api/bookings/" + b.ID + "/payment", "nope", map[string]any{}, 400, "INVALID_USER_ID"},
+		{"malformed booking id", "/api/bookings/not-a-uuid/payment", userAva, map[string]any{}, 404, "BOOKING_NOT_FOUND"},
+		{"unknown booking", "/api/bookings/00000000-0000-4000-8000-000000009999/payment", userAva, map[string]any{}, 404, "BOOKING_NOT_FOUND"},
+		{"wrong user", "/api/bookings/" + b.ID + "/payment", userKenji, map[string]any{}, 403, "FORBIDDEN"},
+		{"invalid json body", "/api/bookings/" + b.ID + "/payment", userAva, "{bad", 400, "INVALID_REQUEST"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body, err := doRaw(http.MethodPost, tc.path, tc.userID, "", tc.body)
+			if err != nil {
+				t.Fatalf("request: %v", err)
+			}
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d body=%s", status, tc.wantStatus, body)
+			}
+			if got := errCode(t, body); got != tc.wantCode {
+				t.Fatalf("error code = %q, want %q (body=%s)", got, tc.wantCode, body)
+			}
+		})
+	}
+
+	// None of the rejected attempts changed the booking state.
+	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PENDING_PAYMENT'`); got != 1 {
+		t.Fatalf("order should still be PENDING_PAYMENT, count=%d", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'PENDING'`); got != 1 {
+		t.Fatalf("payment should still be PENDING, count=%d", got)
+	}
+	if got := remaining(t); got != 649 {
+		t.Fatalf("remaining = %d, want 649", got)
+	}
+
+	// Owner pays with an empty body -> success.
+	status, respBody = do(t, http.MethodPost, "/api/bookings/"+b.ID+"/payment", userAva, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("owner payment status=%d body=%s", status, respBody)
+	}
+}
 func TestValidationErrors(t *testing.T) {
 	resetDB(t)
 
@@ -628,23 +823,23 @@ func TestValidationErrors(t *testing.T) {
 		wantCode int
 		wantErr  string
 	}{
-		{"missing user", "/api/bookings", "", "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 400, "USER_REQUIRED"},
-		{"malformed user", "/api/bookings", "nope", "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 400, "INVALID_USER_ID"},
-		{"unknown user", "/api/bookings", "00000000-0000-4000-8000-000000009999", "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 404, "USER_NOT_FOUND"},
-		{"missing idempotency key", "/api/bookings", userAva, "", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 400, "IDEMPOTENCY_KEY_REQUIRED"},
-		{"idempotency key too long", "/api/bookings", userAva, strings.Repeat("k", 129), bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 400, "INVALID_IDEMPOTENCY_KEY"},
+		{"missing user", "/api/bookings", "", "v-1", bookingBody(eventID, item{TierID: gaTierID, Qty: 1}), 400, "USER_REQUIRED"},
+		{"malformed user", "/api/bookings", "nope", "v-1", bookingBody(eventID, item{TierID: gaTierID, Qty: 1}), 400, "INVALID_USER_ID"},
+		{"unknown user", "/api/bookings", "00000000-0000-4000-8000-000000009999", "v-1", bookingBody(eventID, item{TierID: gaTierID, Qty: 1}), 404, "USER_NOT_FOUND"},
+		{"missing idempotency key", "/api/bookings", userAva, "", bookingBody(eventID, item{TierID: gaTierID, Qty: 1}), 400, "IDEMPOTENCY_KEY_REQUIRED"},
+		{"idempotency key too long", "/api/bookings", userAva, strings.Repeat("k", 129), bookingBody(eventID, item{TierID: gaTierID, Qty: 1}), 400, "INVALID_IDEMPOTENCY_KEY"},
 		{"invalid json", "/api/bookings", userAva, "v-1", "{not json", 400, "INVALID_REQUEST"},
-		{"empty items", "/api/bookings", userAva, "v-1", bookingBody(eventID, ""), 400, "INVALID_REQUEST"},
-		{"zero qty", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 0}), 400, "INVALID_REQUEST"},
-		{"negative qty", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: -2}), 400, "INVALID_REQUEST"},
-		{"duplicate tier", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}, item{TierID: gaTierID, Qty: 2}), 400, "INVALID_REQUEST"},
-		{"qty above max per order", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 7}), 400, "QUANTITY_LIMIT_EXCEEDED"},
-		{"missing tier id", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: "", Qty: 1}), 400, "INVALID_REQUEST"},
-		{"malformed tier id", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: "not-a-uuid", Qty: 1}), 400, "INVALID_REQUEST"},
+		{"empty items", "/api/bookings", userAva, "v-1", bookingBody(eventID), 400, "INVALID_REQUEST"},
+		{"zero qty", "/api/bookings", userAva, "v-1", bookingBody(eventID, item{TierID: gaTierID, Qty: 0}), 400, "INVALID_REQUEST"},
+		{"negative qty", "/api/bookings", userAva, "v-1", bookingBody(eventID, item{TierID: gaTierID, Qty: -2}), 400, "INVALID_REQUEST"},
+		{"duplicate tier", "/api/bookings", userAva, "v-1", bookingBody(eventID, item{TierID: gaTierID, Qty: 1}, item{TierID: gaTierID, Qty: 2}), 400, "INVALID_REQUEST"},
+		{"qty above max per order", "/api/bookings", userAva, "v-1", bookingBody(eventID, item{TierID: gaTierID, Qty: 7}), 400, "QUANTITY_LIMIT_EXCEEDED"},
+		{"missing tier id", "/api/bookings", userAva, "v-1", bookingBody(eventID, item{TierID: "", Qty: 1}), 400, "INVALID_REQUEST"},
+		{"malformed tier id", "/api/bookings", userAva, "v-1", bookingBody(eventID, item{TierID: "not-a-uuid", Qty: 1}), 400, "INVALID_REQUEST"},
 		{"too many items", "/api/bookings", userAva, "v-1", tooManyItemsBody(), 400, "INVALID_REQUEST"},
-		{"unknown tier", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: "00000000-0000-4000-8000-000000009999", Qty: 1}), 400, "INVALID_TIER"},
-		{"unknown event", "/api/bookings", userAva, "v-1", bookingBody("00000000-0000-4000-8000-000000009999", "", item{TierID: gaTierID, Qty: 1}), 404, "EVENT_NOT_FOUND"},
-		{"malformed event", "/api/bookings", userAva, "v-1", bookingBody("not-a-uuid", "", item{TierID: gaTierID, Qty: 1}), 400, "INVALID_REQUEST"},
+		{"unknown tier", "/api/bookings", userAva, "v-1", bookingBody(eventID, item{TierID: "00000000-0000-4000-8000-000000009999", Qty: 1}), 400, "INVALID_TIER"},
+		{"unknown event", "/api/bookings", userAva, "v-1", bookingBody("00000000-0000-4000-8000-000000009999", item{TierID: gaTierID, Qty: 1}), 404, "EVENT_NOT_FOUND"},
+		{"malformed event", "/api/bookings", userAva, "v-1", bookingBody("not-a-uuid", item{TierID: gaTierID, Qty: 1}), 400, "INVALID_REQUEST"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -680,7 +875,7 @@ func tooManyItemsBody() map[string]any {
 	for i := range items {
 		items[i] = item{TierID: fmt.Sprintf("30000000-0000-4000-8000-%012d", i+100), Qty: 1}
 	}
-	return bookingBody(eventID, "", items...)
+	return bookingBody(eventID, items...)
 }
 
 // With an unreachable database every handler maps errors to its 5xx envelope
@@ -719,7 +914,8 @@ func TestErrorPathsWithClosedDatabase(t *testing.T) {
 		{"list users error", http.MethodGet, "/api/users", "", "", nil, 500, "INTERNAL_ERROR"},
 		{"get booking error", http.MethodGet, "/api/bookings/00000000-0000-4000-8000-000000000123", "", "", nil, 500, "INTERNAL_ERROR"},
 		{"list user bookings error", http.MethodGet, "/api/users/" + userAva + "/bookings", "", "", nil, 500, "INTERNAL_ERROR"},
-		{"create booking error", http.MethodPost, "/api/bookings", userAva, "broken-key", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 500, "INTERNAL_ERROR"},
+		{"create booking error", http.MethodPost, "/api/bookings", userAva, "broken-key", bookingBody(eventID, item{TierID: gaTierID, Qty: 1}), 500, "INTERNAL_ERROR"},
+		{"pay booking error", http.MethodPost, "/api/bookings/00000000-0000-4000-8000-000000000123/payment", userAva, "", map[string]any{}, 500, "INTERNAL_ERROR"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

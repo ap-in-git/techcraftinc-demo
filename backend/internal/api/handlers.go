@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -153,6 +154,30 @@ func createBookingHandler(svc *service.Service) gin.HandlerFunc {
 		status, body, err := svc.CreateBooking(c.Request.Context(), userID, idemKey, in)
 		if err != nil {
 			writeInternal(c, "create booking", err)
+			return
+		}
+		writeJSON(c, status, body)
+	}
+}
+
+// payBookingHandler handles POST /api/bookings/:id/payment. The body is
+// optional (only paymentToken); an empty body means a simulated success.
+func payBookingHandler(svc *service.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID := strings.TrimSpace(c.GetHeader("X-User-Id"))
+
+		var in service.PayBookingInput
+		if c.Request.Body != nil {
+			err := json.NewDecoder(c.Request.Body).Decode(&in)
+			if err != nil && !errors.Is(err, io.EOF) {
+				writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Request body must be valid JSON.")
+				return
+			}
+		}
+
+		status, body, err := svc.PayBooking(c.Request.Context(), userID, c.Param("id"), in)
+		if err != nil {
+			writeInternal(c, "pay booking", err)
 			return
 		}
 		writeJSON(c, status, body)

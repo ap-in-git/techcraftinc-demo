@@ -33,6 +33,7 @@ func NewRouter(svc *service.Service, loggers ...*zap.Logger) *gin.Engine {
 		api.GET("/users/:id/bookings", listUserBookingsHandler(svc))
 		api.GET("/bookings/:id", getBookingHandler(svc))
 		api.POST("/bookings", createBookingHandler(svc))
+		api.POST("/bookings/:id/payment", payBookingHandler(svc))
 	}
 	return r
 }

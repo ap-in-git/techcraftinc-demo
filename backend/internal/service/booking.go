@@ -29,7 +29,8 @@ type Service struct {
 	pay    PaymentSimulator
 	logger *zap.Logger
 	// pollTimeout bounds how long a duplicate request waits for the first
-	// in-flight request with the same idempotency key to finish.
+	// in-flight request (same idempotency key) or a concurrent payment attempt
+	// on the same booking to finish.
 	pollTimeout  time.Duration
 	pollInterval time.Duration
 }
@@ -78,14 +79,9 @@ type reservation struct {
 	Lines      []reservationLine
 }
 
-// CreateBooking is the end-to-end booking orchestration:
-//
-//	Tx1 reserve (idempotency claim + atomic decrement + HELD items)
-//	-> simulated charge OUTSIDE the transaction
-//	-> Tx2 confirm (CONFIRMED + PAID) | release on failure | compensate on expiry
-//
-// It returns an HTTP-style (status, JSON body) outcome. Error is non-nil only
-// for infrastructure failures.
+// CreateBooking reserves tickets for a booking attempt and returns a
+// PENDING_PAYMENT booking with HELD items and a paymentUrl. No payment is
+// charged here — the client calls POST /api/bookings/:id/payment next.
 func (s *Service) CreateBooking(ctx context.Context, userID, idemKey string, in CreateBookingInput) (int, []byte, error) {
 	userID = strings.TrimSpace(userID)
 	idemKey = strings.TrimSpace(idemKey)
@@ -122,21 +118,17 @@ func (s *Service) CreateBooking(ctx context.Context, userID, idemKey string, in 
 		return o.status, o.body, nil
 	}
 
-	// Phase 1: claim the idempotency key and reserve inventory in one short tx.
-	// If a concurrent request with the same key is still running, poll briefly
-	// for its stored snapshot instead of charging twice.
-	var res *reservation
+	// Claim the idempotency key and reserve inventory in one short tx. If a
+	// concurrent request with the same key is still running, poll briefly for
+	// its stored snapshot instead of double-reserving.
+	var outcome *apiOutcome
 	deadline := time.Now().Add(s.pollTimeout)
 	for {
-		var replay *apiOutcome
 		var inProgress bool
 		var err error
-		res, replay, inProgress, err = s.reserve(ctx, userID, idemKey, reqHash, norm)
+		outcome, _, inProgress, err = s.reserve(ctx, userID, idemKey, reqHash, norm)
 		if err != nil {
 			return 0, nil, err
-		}
-		if replay != nil {
-			return replay.status, replay.body, nil
 		}
 		if !inProgress {
 			break
@@ -155,30 +147,18 @@ func (s *Service) CreateBooking(ctx context.Context, userID, idemKey string, in 
 		case <-time.After(s.pollInterval):
 		}
 	}
-
-	// Phase 2: charge outside the database transaction. Simulated and
-	// idempotent by order id; a real provider call would live here with a
-	// timeout and circuit breaker.
-	charge := s.pay.Charge(ctx, res.OrderID, res.TotalCents, norm.PaymentToken)
-	if !charge.Success {
-		return s.handlePaymentFailure(ctx, userID, idemKey, res, charge)
-	}
-
-	// Phase 3: confirm (or compensate if the hold expired meanwhile).
-	return s.handlePaymentSuccess(ctx, userID, idemKey, res, charge)
+	return outcome.status, outcome.body, nil
 }
 
-// reserve runs Tx1: idempotency insert-or-read, then atomic decrement + order,
-// payment and HELD item inserts. A business outcome is returned via the
-// rollbackError so nothing partial is committed.
-func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *normalizedInput) (*reservation, *apiOutcome, bool, error) {
+// reserve runs Tx1: idempotency insert-or-read, then atomic event decrement +
+// order, payment and HELD item inserts, and finally stores the 201 response
+// snapshot (PENDING_PAYMENT) under the creation idempotency key.
+func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *normalizedInput) (*apiOutcome, *reservation, bool, error) {
+	var outcome *apiOutcome
 	var res *reservation
-	var replay *apiOutcome
 	inProgress := false
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// The PK (user_id, key) is the concurrency primitive: exactly one
-		// concurrent request can insert; duplicates fall through to reading.
 		ins := tx.Exec(
 			`INSERT INTO idempotency_keys (user_id, key, request_hash, status) VALUES (?, ?, ?, 'IN_PROGRESS')
 			 ON CONFLICT (user_id, key) DO NOTHING`,
@@ -210,7 +190,7 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 				return &rollbackError{errOutcome(422, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key was already used with a different request payload.")}
 			}
 			if existing.Status == "COMPLETED" && existing.ResponseStatus != nil && existing.ResponseBody != "" {
-				replay = &apiOutcome{status: *existing.ResponseStatus, body: []byte(existing.ResponseBody)}
+				outcome = &apiOutcome{status: *existing.ResponseStatus, body: []byte(existing.ResponseBody)}
 				return nil
 			}
 			inProgress = true
@@ -230,25 +210,31 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 		).Error; err != nil {
 			return err
 		}
+
+		// Build and store the reservation response snapshot atomically.
+		resp, err := loadBooking(tx, r.OrderID)
+		if err != nil {
+			return err
+		}
+		body, err := json.Marshal(resp)
+		if err != nil {
+			return err
+		}
+		if err := completeIdempotency(tx, userID, key, http.StatusCreated, body); err != nil {
+			return err
+		}
 		res = r
+		outcome = &apiOutcome{status: http.StatusCreated, body: body}
 		return nil
 	})
 	if err != nil {
 		var re *rollbackError
 		if errors.As(err, &re) {
-			return nil, re.outcome, false, nil
+			return re.outcome, nil, false, nil
 		}
 		return nil, nil, false, fmt.Errorf("reserve: %w", err)
 	}
 
-	if replay != nil {
-		s.logFor(ctx).Info("idempotency replay",
-			zap.String("user_id", userID),
-			zap.String("idempotency_key", key),
-			zap.Int("status", replay.status),
-		)
-		return nil, replay, false, nil
-	}
 	if inProgress {
 		s.logFor(ctx).Debug("idempotency key in progress; polling",
 			zap.String("user_id", userID),
@@ -265,9 +251,16 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 			zap.Int("total_cents", res.TotalCents),
 			zap.Int("line_items", len(res.Lines)),
 			zap.Time("hold_expires_at", res.ExpiresAt.UTC()),
+			zap.String("order_status", "PENDING_PAYMENT"),
+		)
+	} else if outcome != nil && outcome.status == http.StatusCreated {
+		s.logFor(ctx).Info("idempotency replay",
+			zap.String("user_id", userID),
+			zap.String("idempotency_key", key),
+			zap.Int("status", outcome.status),
 		)
 	}
-	return res, nil, false, nil
+	return outcome, res, false, nil
 }
 
 // reserveInventory validates the event/tiers, atomically decrements the
@@ -356,7 +349,7 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 		return nil, errOutcome(409, "SOLD_OUT", "Not enough tickets remaining."), nil
 	}
 
-	// Expiry comes from the DB clock, never the Node/Go process clock.
+	// Expiry comes from the DB clock, never the Go process clock.
 	var expiresAt time.Time
 	if err := tx.Raw(`SELECT now() + ` + holdTTL).Scan(&expiresAt).Error; err != nil {
 		return nil, nil, err
@@ -397,181 +390,283 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 	}, nil, nil
 }
 
-// handlePaymentSuccess confirms all HELD items if still unexpired, then marks
-// the order PAID and payment SUCCEEDED and stores the replayable response.
-func (s *Service) handlePaymentSuccess(ctx context.Context, userID, key string, res *reservation, charge ChargeResult) (int, []byte, error) {
-	var status int
-	var body []byte
+// ============================================================================
+// Payment step
+// ============================================================================
 
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// All lines must transition together, and only while unexpired.
-		upd := tx.Exec(
-			`UPDATE order_items
-			 SET status = 'CONFIRMED', updated_at = now()
-			 WHERE order_id = ? AND status = 'HELD' AND expires_at > now()`,
-			res.OrderID,
+var errHoldExpiredBeforePayment = errors.New("hold expired before payment")
+
+// PayBooking attempts payment for a reserved booking
+// (POST /api/bookings/:id/payment). It is idempotent by booking state:
+//
+//	PENDING_PAYMENT + claim won  -> charge outside tx -> confirm (200) | decline (402) | expiry (410)
+//	PAID (already)               -> 200 same booking, no second charge
+//	PAYMENT_FAILED               -> 402 replay
+//	EXPIRED                      -> 410
+//	another request is PROCESSING -> poll briefly, then 409 PAYMENT_IN_PROGRESS
+func (s *Service) PayBooking(ctx context.Context, userID, bookingID string, in PayBookingInput) (int, []byte, error) {
+	userID = strings.TrimSpace(userID)
+	bookingID = strings.TrimSpace(bookingID)
+
+	if userID == "" {
+		o := errOutcome(400, "USER_REQUIRED", "X-User-Id header is required (mock identity).")
+		return o.status, o.body, nil
+	}
+	if !isUUID(userID) {
+		o := errOutcome(400, "INVALID_USER_ID", "X-User-Id must be a valid UUID.")
+		return o.status, o.body, nil
+	}
+	if !isUUID(bookingID) {
+		o := errOutcome(404, "BOOKING_NOT_FOUND", "Booking not found.")
+		return o.status, o.body, nil
+	}
+
+	var order models.Order
+	if err := s.db.WithContext(ctx).Where("id = ?", bookingID).First(&order).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			o := errOutcome(404, "BOOKING_NOT_FOUND", "Booking not found.")
+			return o.status, o.body, nil
+		}
+		return 0, nil, fmt.Errorf("load booking: %w", err)
+	}
+	if order.UserID != userID {
+		o := errOutcome(403, "FORBIDDEN", "Booking belongs to another user.")
+		return o.status, o.body, nil
+	}
+
+	switch order.Status {
+	case "PENDING_PAYMENT":
+		// continue to claim + charge below
+	case "PAID":
+		return s.bookingOutcome(ctx, bookingID, http.StatusOK)
+	case "PAYMENT_FAILED":
+		o := errOutcome(402, "PAYMENT_FAILED", "Payment was declined (simulated).")
+		return o.status, o.body, nil
+	case "EXPIRED":
+		o := errOutcome(410, "HOLD_EXPIRED", "Your reservation expired before payment was completed.")
+		return o.status, o.body, nil
+	default:
+		o := errOutcome(409, "BOOKING_NOT_PAYABLE", "Booking can no longer be paid.")
+		return o.status, o.body, nil
+	}
+
+	claimed, err := s.claimPayment(ctx, bookingID)
+	if errors.Is(err, errHoldExpiredBeforePayment) {
+		s.logFor(ctx).Warn("hold expired before payment; releasing reservation",
+			zap.String("order_id", order.ID),
+			zap.String("user_id", order.UserID),
 		)
+		return s.expireUnpaidBooking(ctx, order)
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	if !claimed {
+		// Another payment request owns (or just finished) this booking.
+		return s.waitForPaymentResolution(ctx, bookingID)
+	}
+
+	// Charge outside the transaction (simulated; idempotent providerRef).
+	charge := s.pay.Charge(ctx, order.ID, order.TotalCents, in.PaymentToken)
+	if !charge.Success {
+		return s.failPayment(ctx, order, charge)
+	}
+	return s.confirmPayment(ctx, order, charge)
+}
+
+// claimPayment atomically moves the order's single payment row from PENDING to
+// PROCESSING and verifies the hold has not expired. If the claim is lost, the
+// caller polls for the winning attempt's result.
+func (s *Service) claimPayment(ctx context.Context, bookingID string) (bool, error) {
+	claimed := false
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var status string
+		if err := tx.Raw(`SELECT status FROM orders WHERE id = ?`, bookingID).Scan(&status).Error; err != nil {
+			return err
+		}
+		if status != "PENDING_PAYMENT" {
+			return nil
+		}
+
+		upd := tx.Exec(
+			`UPDATE payments SET status = 'PROCESSING', updated_at = now()
+			 WHERE order_id = ? AND status = 'PENDING'`, bookingID)
 		if upd.Error != nil {
 			return upd.Error
 		}
-		if upd.RowsAffected != int64(len(res.Lines)) {
-			return errHoldExpired
+		if upd.RowsAffected == 0 {
+			return nil
 		}
 
-		if err := tx.Exec(
-			`UPDATE orders SET status = 'PAID', paid_at = now(), updated_at = now()
-			 WHERE id = ? AND status = 'PENDING_PAYMENT'`, res.OrderID).Error; err != nil {
+		var expired int64
+		if err := tx.Raw(
+			`SELECT count(*) FROM order_items
+			 WHERE order_id = ? AND status = 'HELD' AND expires_at <= now()`, bookingID,
+		).Scan(&expired).Error; err != nil {
 			return err
 		}
-		if err := tx.Exec(
-			`UPDATE payments SET status = 'SUCCEEDED', provider_ref = ?, failure_reason = NULL, updated_at = now()
-			 WHERE order_id = ?`, charge.ProviderRef, res.OrderID).Error; err != nil {
-			return err
+		if expired > 0 {
+			// Roll back the claim: no charge happens for an expired hold.
+			return errHoldExpiredBeforePayment
 		}
-		if err := insertOutbox(tx, "order", res.OrderID, "order.paid", map[string]any{
-			"orderId": res.OrderID, "totalCents": res.TotalCents, "providerRef": charge.ProviderRef,
-		}); err != nil {
-			return err
-		}
-
-		resp, err := loadBooking(tx, res.OrderID)
-		if err != nil {
-			return err
-		}
-		body, err = json.Marshal(resp)
-		if err != nil {
-			return err
-		}
-		status = http.StatusCreated
-		return completeIdempotency(tx, userID, key, status, body)
+		claimed = true
+		return nil
 	})
-
-	if errors.Is(err, errHoldExpired) {
-		s.logFor(ctx).Warn("hold expired before confirm; compensating charge",
-			zap.String("order_id", res.OrderID),
-			zap.String("user_id", userID),
-			zap.String("idempotency_key", key),
-			zap.String("provider_ref", charge.ProviderRef),
-		)
-		return s.handleExpiredAfterCharge(ctx, userID, key, res, charge)
+	if errors.Is(err, errHoldExpiredBeforePayment) {
+		return false, errHoldExpiredBeforePayment
 	}
 	if err != nil {
-		s.logFor(ctx).Error("confirm booking failed",
-			zap.String("order_id", res.OrderID),
-			zap.String("user_id", userID),
-			zap.String("idempotency_key", key),
-			zap.Error(err),
-		)
-		return 0, nil, fmt.Errorf("confirm booking: %w", err)
+		return false, fmt.Errorf("claim payment: %w", err)
 	}
-	s.logFor(ctx).Info("booking confirmed",
-		zap.String("order_id", res.OrderID),
-		zap.String("user_id", userID),
-		zap.String("idempotency_key", key),
-		zap.Int("total_cents", res.TotalCents),
-		zap.String("provider_ref", charge.ProviderRef),
-		zap.String("order_status", "PAID"),
-	)
+	return claimed, nil
+}
+
+// waitForPaymentResolution polls a booking whose payment is being handled by
+// another concurrent request until its terminal state is visible.
+func (s *Service) waitForPaymentResolution(ctx context.Context, bookingID string) (int, []byte, error) {
+	deadline := time.Now().Add(s.pollTimeout)
+	for {
+		var row struct {
+			OrderStatus   string
+			PaymentStatus string
+		}
+		if err := s.db.WithContext(ctx).Raw(
+			`SELECT o.status AS order_status, p.status AS payment_status
+			 FROM orders o JOIN payments p ON p.order_id = o.id
+			 WHERE o.id = ?`, bookingID,
+		).Scan(&row).Error; err != nil {
+			return 0, nil, fmt.Errorf("poll payment state: %w", err)
+		}
+
+		switch row.OrderStatus {
+		case "PAID":
+			return s.bookingOutcome(ctx, bookingID, http.StatusOK)
+		case "PAYMENT_FAILED":
+			o := errOutcome(402, "PAYMENT_FAILED", "Payment was declined (simulated).")
+			return o.status, o.body, nil
+		case "EXPIRED":
+			o := errOutcome(410, "HOLD_EXPIRED", "Your reservation expired before payment was completed.")
+			return o.status, o.body, nil
+		case "CANCELLED":
+			o := errOutcome(409, "BOOKING_NOT_PAYABLE", "Booking can no longer be paid.")
+			return o.status, o.body, nil
+		}
+
+		if time.Now().After(deadline) {
+			s.logFor(ctx).Warn("payment still in progress",
+				zap.String("order_id", bookingID),
+			)
+			o := errOutcome(409, "PAYMENT_IN_PROGRESS", "A payment for this booking is already in progress. Retry shortly.")
+			return o.status, o.body, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		case <-time.After(s.pollInterval):
+		}
+	}
+}
+
+func (s *Service) bookingOutcome(ctx context.Context, bookingID string, status int) (int, []byte, error) {
+	resp, err := loadBooking(s.db.WithContext(ctx), bookingID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			o := errOutcome(404, "BOOKING_NOT_FOUND", "Booking not found.")
+			return o.status, o.body, nil
+		}
+		return 0, nil, fmt.Errorf("load booking: %w", err)
+	}
+	body, err := json.Marshal(resp)
+	if err != nil {
+		return 0, nil, err
+	}
 	return status, body, nil
 }
 
-// handleExpiredAfterCharge is the compensation path: payment succeeded outside
-// the transaction but the hold expired before confirmation. Release/expire the
-// HELD items (restoring inventory once), mark the order EXPIRED, refund the
-// payment (simulated) and store a 410 snapshot for idempotent replay.
-func (s *Service) handleExpiredAfterCharge(ctx context.Context, userID, key string, res *reservation, charge ChargeResult) (int, []byte, error) {
-	out := errOutcome(410, "HOLD_EXPIRED", "Your reservation expired before payment could be confirmed. Any charge was refunded.")
+// expireUnpaidBooking releases an uncharged reservation whose hold already
+// elapsed: items expire, inventory is restored once, order EXPIRED, payment
+// VOIDED, and order.expired is written to the outbox. Returns 410.
+func (s *Service) expireUnpaidBooking(ctx context.Context, order models.Order) (int, []byte, error) {
+	out := errOutcome(410, "HOLD_EXPIRED", "Your reservation expired before payment was completed.")
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.releaseHeldItems(tx, res.OrderID); err != nil {
+		if err := s.releaseHeldItems(tx, order.ID); err != nil {
 			return err
 		}
 		if err := tx.Exec(
 			`UPDATE orders SET status = 'EXPIRED', updated_at = now() WHERE id = ? AND status = 'PENDING_PAYMENT'`,
-			res.OrderID).Error; err != nil {
+			order.ID).Error; err != nil {
 			return err
 		}
 		if err := tx.Exec(
-			`UPDATE payments SET status = 'REFUNDED', provider_ref = ?, failure_reason = NULL, updated_at = now()
-			 WHERE order_id = ?`, charge.ProviderRef, res.OrderID).Error; err != nil {
+			`UPDATE payments SET status = 'VOIDED', updated_at = now()
+			 WHERE order_id = ? AND status = 'PENDING'`, order.ID).Error; err != nil {
 			return err
 		}
-		if err := insertOutbox(tx, "payment", res.OrderID, "payment.refunded", map[string]any{
-			"orderId": res.OrderID, "providerRef": charge.ProviderRef, "reason": "hold_expired",
-		}); err != nil {
-			return err
-		}
-		if err := insertOutbox(tx, "order", res.OrderID, "order.expired", map[string]any{
-			"orderId": res.OrderID,
-		}); err != nil {
-			return err
-		}
-		return completeIdempotency(tx, userID, key, out.status, out.body)
+		return insertOutbox(tx, "order", order.ID, "order.expired", map[string]any{
+			"orderId": order.ID, "reason": "hold_expired_before_payment",
+		})
 	})
 	if err != nil {
-		s.logFor(ctx).Error("compensation after hold expiry failed",
-			zap.String("order_id", res.OrderID),
-			zap.String("user_id", userID),
-			zap.String("idempotency_key", key),
+		s.logFor(ctx).Error("expire unpaid booking failed",
+			zap.String("order_id", order.ID),
+			zap.String("user_id", order.UserID),
 			zap.Error(err),
 		)
-		return 0, nil, fmt.Errorf("compensate expired booking: %w", err)
+		return 0, nil, fmt.Errorf("expire unpaid booking: %w", err)
 	}
-	s.logFor(ctx).Warn("hold expired before confirm; charge refunded",
-		zap.String("order_id", res.OrderID),
-		zap.String("user_id", userID),
-		zap.String("idempotency_key", key),
-		zap.String("provider_ref", charge.ProviderRef),
+	s.logFor(ctx).Warn("hold expired before payment; reservation released",
+		zap.String("order_id", order.ID),
+		zap.String("user_id", order.UserID),
 		zap.String("order_status", "EXPIRED"),
-		zap.String("payment_status", "REFUNDED"),
+		zap.String("payment_status", "VOIDED"),
 	)
 	return out.status, out.body, nil
 }
 
-// handlePaymentFailure releases the HELD items (restoring remaining exactly
-// once), marks the payment FAILED and order PAYMENT_FAILED, and stores a 402
-// response snapshot.
-func (s *Service) handlePaymentFailure(ctx context.Context, userID, key string, res *reservation, charge ChargeResult) (int, []byte, error) {
+// failPayment releases HELD items, marks the order PAYMENT_FAILED and the
+// claimed payment FAILED, and returns 402.
+func (s *Service) failPayment(ctx context.Context, order models.Order, charge ChargeResult) (int, []byte, error) {
 	out := errOutcome(402, "PAYMENT_FAILED", "Payment was declined (simulated).")
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.releaseHeldItems(tx, res.OrderID); err != nil {
+		if err := s.releaseHeldItems(tx, order.ID); err != nil {
 			return err
 		}
 		if err := tx.Exec(
 			`UPDATE orders SET status = 'PAYMENT_FAILED', updated_at = now() WHERE id = ? AND status = 'PENDING_PAYMENT'`,
-			res.OrderID).Error; err != nil {
+			order.ID).Error; err != nil {
 			return err
 		}
 		reason := charge.FailureReason
 		if reason == "" {
 			reason = "Payment declined"
 		}
-		if err := tx.Exec(
+		upd := tx.Exec(
 			`UPDATE payments SET status = 'FAILED', provider_ref = ?, failure_reason = ?, updated_at = now()
-			 WHERE order_id = ?`, charge.ProviderRef, reason, res.OrderID).Error; err != nil {
-			return err
+			 WHERE order_id = ? AND status = 'PROCESSING'`,
+			charge.ProviderRef, reason, order.ID)
+		if upd.Error != nil {
+			return upd.Error
 		}
-		if err := insertOutbox(tx, "order", res.OrderID, "order.payment_failed", map[string]any{
-			"orderId": res.OrderID, "reason": reason,
-		}); err != nil {
-			return err
+		if upd.RowsAffected != 1 {
+			return fmt.Errorf("payment claim lost while failing payment (rows=%d)", upd.RowsAffected)
 		}
-		return completeIdempotency(tx, userID, key, out.status, out.body)
+		return insertOutbox(tx, "order", order.ID, "order.payment_failed", map[string]any{
+			"orderId": order.ID, "reason": reason,
+		})
 	})
 	if err != nil {
 		s.logFor(ctx).Error("release after payment failure failed",
-			zap.String("order_id", res.OrderID),
-			zap.String("user_id", userID),
-			zap.String("idempotency_key", key),
+			zap.String("order_id", order.ID),
+			zap.String("user_id", order.UserID),
 			zap.Error(err),
 		)
 		return 0, nil, fmt.Errorf("release after payment failure: %w", err)
 	}
 	s.logFor(ctx).Warn("payment declined; hold released",
-		zap.String("order_id", res.OrderID),
-		zap.String("user_id", userID),
-		zap.String("idempotency_key", key),
+		zap.String("order_id", order.ID),
+		zap.String("user_id", order.UserID),
 		zap.String("provider_ref", charge.ProviderRef),
 		zap.String("failure_reason", charge.FailureReason),
 		zap.String("order_status", "PAYMENT_FAILED"),
@@ -580,10 +675,141 @@ func (s *Service) handlePaymentFailure(ctx context.Context, userID, key string, 
 	return out.status, out.body, nil
 }
 
+// confirmPayment confirms all HELD items if still unexpired, marks the order
+// PAID and the claimed payment SUCCEEDED, writes order.paid and returns the
+// BookingResponse (200). If the hold expired during the charge it compensates
+// with a refund and returns 410.
+func (s *Service) confirmPayment(ctx context.Context, order models.Order, charge ChargeResult) (int, []byte, error) {
+	var status int
+	var body []byte
+
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var totalLines int64
+		if err := tx.Raw(`SELECT count(*) FROM order_items WHERE order_id = ?`, order.ID).Scan(&totalLines).Error; err != nil {
+			return err
+		}
+		upd := tx.Exec(
+			`UPDATE order_items
+			 SET status = 'CONFIRMED', updated_at = now()
+			 WHERE order_id = ? AND status = 'HELD' AND expires_at > now()`,
+			order.ID,
+		)
+		if upd.Error != nil {
+			return upd.Error
+		}
+		if totalLines == 0 || upd.RowsAffected != totalLines {
+			return errHoldExpired
+		}
+
+		if err := tx.Exec(
+			`UPDATE orders SET status = 'PAID', paid_at = now(), updated_at = now()
+			 WHERE id = ? AND status = 'PENDING_PAYMENT'`, order.ID).Error; err != nil {
+			return err
+		}
+		payUpd := tx.Exec(
+			`UPDATE payments SET status = 'SUCCEEDED', provider_ref = ?, failure_reason = NULL, updated_at = now()
+			 WHERE order_id = ? AND status = 'PROCESSING'`, charge.ProviderRef, order.ID)
+		if payUpd.Error != nil {
+			return payUpd.Error
+		}
+		if payUpd.RowsAffected != 1 {
+			return fmt.Errorf("payment claim lost while confirming (rows=%d)", payUpd.RowsAffected)
+		}
+		if err := insertOutbox(tx, "order", order.ID, "order.paid", map[string]any{
+			"orderId": order.ID, "totalCents": order.TotalCents, "providerRef": charge.ProviderRef,
+		}); err != nil {
+			return err
+		}
+
+		resp, err := loadBooking(tx, order.ID)
+		if err != nil {
+			return err
+		}
+		body, err = json.Marshal(resp)
+		if err != nil {
+			return err
+		}
+		status = http.StatusOK
+		return nil
+	})
+
+	if errors.Is(err, errHoldExpired) {
+		s.logFor(ctx).Warn("hold expired before confirm; compensating charge",
+			zap.String("order_id", order.ID),
+			zap.String("user_id", order.UserID),
+			zap.String("provider_ref", charge.ProviderRef),
+		)
+		return s.compensateExpiredPayment(ctx, order, charge)
+	}
+	if err != nil {
+		s.logFor(ctx).Error("confirm payment failed",
+			zap.String("order_id", order.ID),
+			zap.String("user_id", order.UserID),
+			zap.Error(err),
+		)
+		return 0, nil, fmt.Errorf("confirm payment: %w", err)
+	}
+	s.logFor(ctx).Info("booking confirmed",
+		zap.String("order_id", order.ID),
+		zap.String("user_id", order.UserID),
+		zap.Int("total_cents", order.TotalCents),
+		zap.String("provider_ref", charge.ProviderRef),
+		zap.String("order_status", "PAID"),
+	)
+	return status, body, nil
+}
+
+// compensateExpiredPayment handles charge-succeeded-but-hold-expired: items
+// expire, inventory is restored once, order EXPIRED, payment REFUNDED, outbox
+// refund/expiry events — returns 410.
+func (s *Service) compensateExpiredPayment(ctx context.Context, order models.Order, charge ChargeResult) (int, []byte, error) {
+	out := errOutcome(410, "HOLD_EXPIRED", "Your reservation expired before payment was completed. Any charge was refunded.")
+
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := s.releaseHeldItems(tx, order.ID); err != nil {
+			return err
+		}
+		if err := tx.Exec(
+			`UPDATE orders SET status = 'EXPIRED', updated_at = now() WHERE id = ? AND status = 'PENDING_PAYMENT'`,
+			order.ID).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(
+			`UPDATE payments SET status = 'REFUNDED', provider_ref = ?, failure_reason = NULL, updated_at = now()
+			 WHERE order_id = ? AND status = 'PROCESSING'`, charge.ProviderRef, order.ID).Error; err != nil {
+			return err
+		}
+		if err := insertOutbox(tx, "payment", order.ID, "payment.refunded", map[string]any{
+			"orderId": order.ID, "providerRef": charge.ProviderRef, "reason": "hold_expired",
+		}); err != nil {
+			return err
+		}
+		return insertOutbox(tx, "order", order.ID, "order.expired", map[string]any{
+			"orderId": order.ID,
+		})
+	})
+	if err != nil {
+		s.logFor(ctx).Error("compensation after hold expiry failed",
+			zap.String("order_id", order.ID),
+			zap.String("user_id", order.UserID),
+			zap.Error(err),
+		)
+		return 0, nil, fmt.Errorf("compensate expired booking: %w", err)
+	}
+	s.logFor(ctx).Warn("hold expired before confirm; charge refunded",
+		zap.String("order_id", order.ID),
+		zap.String("user_id", order.UserID),
+		zap.String("provider_ref", charge.ProviderRef),
+		zap.String("order_status", "EXPIRED"),
+		zap.String("payment_status", "REFUNDED"),
+	)
+	return out.status, out.body, nil
+}
+
 // releaseHeldItems performs an idempotent conditional release of every still
-// HELD item for an order and restores inventory exactly once per row.
-// Rows already transitioned by another path (reaper or a competing request)
-// are skipped.
+// HELD item for an order and restores the owning event's inventory exactly
+// once per row. Rows already transitioned by another path (reaper or a
+// competing request) are skipped.
 func (s *Service) releaseHeldItems(tx *gorm.DB, orderID string) error {
 	type row struct {
 		ID      string
@@ -686,6 +912,9 @@ func loadBooking(db *gorm.DB, orderID string) (*BookingResponse, error) {
 		PaidAt:     paidAt,
 		CreatedAt:  o.CreatedAt.UTC(),
 		Items:      items,
+	}
+	if o.Status == "PENDING_PAYMENT" {
+		resp.PaymentURL = "/api/bookings/" + o.ID + "/payment"
 	}
 	var p models.Payment
 	if err := db.Where("order_id = ?", o.ID).First(&p).Error; err == nil {

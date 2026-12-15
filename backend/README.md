@@ -49,19 +49,20 @@ Base URL: `http://localhost:8080`
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/healthz` | DB ping (`200` / `503`) |
-| GET | `/api/events` | All events with tiers + live availability |
-| GET | `/api/events/:id` | One event with tiers + availability |
+| GET | `/api/events` | All events with global tiers and event-level capacity/remaining |
+| GET | `/api/events/:id` | One event with tiers and availability |
 | GET | `/api/users` | Mock users for the picker |
 | GET | `/api/users/:id/bookings` | Bookings for a mock user |
-| GET | `/api/bookings/:id` | Booking with items + payment |
-| POST | `/api/bookings` | Create a booking |
+| GET | `/api/bookings/:id` | Booking with items + payment (current state) |
+| POST | `/api/bookings` | **Reserve** tickets → `201 PENDING_PAYMENT` + `paymentUrl` (no charge) |
+| POST | `/api/bookings/:id/payment` | **Pay** a reservation (`paymentToken` optional) → `200 PAID` / `402` / `410` |
 
-### Create a booking
+### Step 1 — reserve: `POST /api/bookings`
 
 Headers:
 
 - `X-User-Id: <mock user uuid>` — required
-- `Idempotency-Key: <client-generated string ≤ 128 chars>` — required; same key + same payload replays the stored response; same key + different payload → `422`
+- `Idempotency-Key: <client-generated string ≤ 128 chars>` — required; same key + same payload replays the stored `201 PENDING_PAYMENT` snapshot; same key + different payload → `422`
 - `Content-Type: application/json`
 
 Body:
@@ -72,20 +73,18 @@ Body:
   "items": [
     { "tierId": "30000000-0000-4000-8000-000000000001", "qty": 2 },
     { "tierId": "30000000-0000-4000-8000-000000000003", "qty": 3 }
-  ],
-  "paymentToken": "sim_ok"
+  ]
 }
 ```
 
-`paymentToken`: any value succeeds; `"fail"`, `"declined"` or `"failure"` simulates a declined payment (`402`).
+Response `201 Created`: a `BookingResponse` with `status: "PENDING_PAYMENT"`, items `HELD`, `payment.status: "PENDING"`, `expiresAt` 10 minutes ahead, and
+`paymentUrl: "/api/bookings/<id>/payment"` — the client redirects/posts there next.
 
 Seeded IDs:
 
 - Event: `10000000-0000-4000-8000-000000000001` (capacity 650, remaining 650)
 - VIP (`30000000-…-0001`, $100), Front Row (`…-0002`, $50), GA (`…-0003`, $10)
 - Users: Ava Chen `20000000-…-0001`, Kenji Sato `…-0002`, Zanele Dlamini `…-0003`
-
-Example:
 
 ```bash
 curl -i -X POST http://localhost:8080/api/bookings \
@@ -101,21 +100,39 @@ curl -i -X POST http://localhost:8080/api/bookings \
   }'
 ```
 
+### Step 2 — pay: `POST /api/bookings/:id/payment`
+
+Headers: `X-User-Id` (must own the booking), `Content-Type: application/json` (optional body).
+Body: `{"paymentToken": "sim_ok"}` (optional; any value succeeds; `"fail"`, `"declined"` or `"failure"` simulates a decline → `402`).
+
+```bash
+curl -i -X POST http://localhost:8080/api/bookings/<booking-id>/payment \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: 20000000-0000-4000-8000-000000000001' \
+  -d '{}'
+```
+
+Idempotent by booking state: paying an already-`PAID` booking returns `200` with the same booking (no second charge); a `PAYMENT_FAILED` booking returns `402`; an `EXPIRED` booking returns `410`; concurrent payment attempts for one booking are serialized and losers poll for the winner's outcome (or `409 PAYMENT_IN_PROGRESS` after 1.5s).
+
 ### Status codes
 
 | Status | Code | Meaning |
 |---|---|---|
-| `201` | — | `PAID`; items `CONFIRMED`, payment `SUCCEEDED` |
+| `200` | — | Payment succeeded (`PAID`, items `CONFIRMED`, payment `SUCCEEDED`) or booking already paid |
+| `201` | — | Reservation held (`PENDING_PAYMENT`, items `HELD`, payment `PENDING`, `paymentUrl`) |
 | `400` | `INVALID_REQUEST`, `QUANTITY_LIMIT_EXCEEDED`, `INVALID_TIER`, `USER_REQUIRED`, `INVALID_USER_ID`, `IDEMPOTENCY_KEY_REQUIRED`, `INVALID_IDEMPOTENCY_KEY` | Validation errors |
-| `402` | `PAYMENT_FAILED` | Simulated decline; hold released, inventory restored |
+| `402` | `PAYMENT_FAILED` | Simulated decline; hold released, inventory restored; replay on a failed booking |
+| `403` | `FORBIDDEN` | Payment attempted by a different user than the booking owner |
 | `404` | `EVENT_NOT_FOUND`, `USER_NOT_FOUND`, `BOOKING_NOT_FOUND` | Missing records |
-| `409` | `SOLD_OUT`, `IDEMPOTENCY_IN_PROGRESS` | Lost race or concurrent duplicate still running |
-| `410` | `HOLD_EXPIRED` | Hold expired before confirm; any charge refunded |
-| `422` | `IDEMPOTENCY_KEY_REUSED` | Same key, different payload |
+| `409` | `SOLD_OUT`, `IDEMPOTENCY_IN_PROGRESS`, `PAYMENT_IN_PROGRESS`, `BOOKING_NOT_PAYABLE` | Lost race, concurrent duplicate/payment still running, non-payable state |
+| `410` | `HOLD_EXPIRED` | Hold expired before/while paying; no charge, or charge refunded |
+| `422` | `IDEMPOTENCY_KEY_REUSED` | Same creation key, different payload |
 
 Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
 
-## Booking flow (concurrency-safe)
+## Booking flow (concurrency-safe, two-step)
+
+### Reserve — `POST /api/bookings`
 
 1. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Then validate the event/tiers and run one atomic conditional decrement on the event's single inventory pool for the total requested quantity across tiers:
    ```sql
@@ -123,12 +140,16 @@ Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
    SET remaining = remaining - $totalQty, updated_at = now()
    WHERE id = $eventID AND remaining >= $totalQty;
    ```
-   Insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and `order_items` (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). Commit — row locks are released before any external call.
-2. **Charge** outside the transaction (simulated, provider ref = `sim_<orderId>`, idempotent per order).
-3. **Tx2 — confirm** on success: conditional `HELD → CONFIRMED` only while `expires_at > now()`; if all lines transition, mark order `PAID` and payment `SUCCEEDED`, write an `order.paid` outbox event, store the idempotency response snapshot and commit.
-4. **Payment failure**: release `HELD → RELEASED` with `events.remaining = remaining + qty` exactly once per conditional transition, mark order `PAYMENT_FAILED` / payment `FAILED`, store the `402` snapshot.
-5. **Expiry race after charge** (hold expired before confirm): items become `EXPIRED` with inventory restored, order `EXPIRED`, payment `REFUNDED`, outbox `payment.refunded` + `order.expired`, store the `410` snapshot.
-6. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE OF oi SKIP LOCKED`, conditional `HELD → EXPIRED`, restores the owning event's `remaining` once, expires orders with no `HELD` lines left, voids pending payments and completes stale idempotency keys as `410`.
+   Insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and `order_items` (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). In the same transaction build the `201 PENDING_PAYMENT` response (with `paymentUrl`) and store it as the idempotency snapshot. Commit — row locks are released. **No payment is charged here.**
+
+### Pay — `POST /api/bookings/:id/payment`
+
+2. **Validate + claim**: load the booking, require `X-User-Id` = owner (`403` otherwise), reject terminal states (already `PAID` → `200`, `PAYMENT_FAILED` → `402`, `EXPIRED` → `410`, `CANCELLED` → `409`). Atomically claim the single payment row `PENDING → PROCESSING` and verify the hold is unexpired; if the hold already elapsed, roll back the claim, release the reservation without charging (`payments VOIDED`, order/items `EXPIRED`, inventory restored) and return `410`. Losing concurrent payment requests poll for the winner's outcome (`409 PAYMENT_IN_PROGRESS` after 1.5s).
+3. **Charge outside the transaction** (simulated, provider ref = `sim_<orderId>`, idempotent per order).
+4. **Success — Tx2 confirm**: conditional `HELD → CONFIRMED` only while `expires_at > now()`; if all lines transition, mark order `PAID` + `paid_at`, payment `PROCESSING → SUCCEEDED` + `provider_ref`, write `order.paid` outbox, commit → `200 BookingResponse`.
+5. **Decline**: release `HELD → RELEASED` (`events.remaining += qty` once per winning conditional transition), order `PAYMENT_FAILED`, payment `PROCESSING → FAILED` + `failure_reason`, outbox `order.payment_failed`, commit → `402`.
+6. **Expiry race after charge** (hold expired before confirm): items `EXPIRED` with inventory restored, order `EXPIRED`, payment `PROCESSING → REFUNDED`, outbox `payment.refunded` + `order.expired`, commit → `410`.
+7. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE OF oi SKIP LOCKED`, conditional `HELD → EXPIRED`, restores the owning event's `remaining` once, expires orders with no `HELD` lines left, voids `PENDING` payments / refunds `PROCESSING` payments, and completes stale `IN_PROGRESS` idempotency keys as `410`.
 
 Invariant checked in tests after every scenario:
 
@@ -160,7 +181,7 @@ The service logs each state transition with order/correlation fields (all inheri
 
 | Event | Level | Key fields |
 |---|---|---|
-| `booking reserved` | INFO | `order_id`, `user_id`, `event_id`, `idempotency_key`, `total_cents`, `line_items`, `hold_expires_at` |
+| `booking reserved` | INFO | `order_id`, `user_id`, `event_id`, `idempotency_key`, `total_cents`, `line_items`, `hold_expires_at`, `order_status=PENDING_PAYMENT` |
 | `booking confirmed` | INFO | `order_id`, `user_id`, `provider_ref`, `order_status=PAID` |
 | `idempotency replay` | INFO | `user_id`, `idempotency_key`, `status` |
 | `idempotency key reused with different payload` | WARN | `user_id`, `idempotency_key` |
@@ -168,6 +189,8 @@ The service logs each state transition with order/correlation fields (all inheri
 | `booking rejected: sold out` / `event not found` / `tier not found` / `quantity exceeds per-order limit` | WARN | `event_id`, `tier_code`, `tier_id`, `requested_qty`, … |
 | `payment declined; hold released` | WARN | `order_id`, `provider_ref`, `failure_reason`, `payment_status=FAILED` |
 | `hold expired before confirm; charge refunded` | WARN | `order_id`, `provider_ref`, `order_status=EXPIRED`, `payment_status=REFUNDED` |
+| `hold expired before payment; reservation released` | WARN | `order_id`, `order_status=EXPIRED`, `payment_status=VOIDED` |
+| `payment still in progress` | WARN | `order_id` (concurrent payment poll timed out → 409) |
 | `hold reaper expired holds` | INFO | `line_items` |
 | `hold reaper error` | ERROR | `error` |
 | `request failed` (handler 500) | ERROR | `operation`, `error`, plus request fields |
@@ -198,16 +221,17 @@ make coverage        # merged cross-package statement coverage + html profile pa
 Coverage includes:
 
 - Catalog/users/health endpoints
-- Booking success + idempotent replay + `GET` booking / user bookings
+- Reserve → `201 PENDING_PAYMENT` + `paymentUrl`; pay route → `200 PAID`; creation-key replay returns the original reservation snapshot; `GET` booking / user bookings
+- Payment route validation, ownership (`403`), malformed body/booking id
 - Idempotency reuse with a different payload (`422`)
-- Concurrent duplicate requests with one key → one order, one charge
-- **No oversell under 40 concurrent requests for 10 tickets** → exactly 10 `201`, 30 `409 SOLD_OUT`, remaining `0`, invariant clean
+- Concurrent duplicate creation requests with one key → one reservation
+- **No oversell under 40 concurrent reserve requests for 10 tickets** → exactly 10 `201`, 30 `409 SOLD_OUT`, remaining `0`, invariant clean
 - No oversell when quantity > 1 (6 requests × qty 2 against capacity 5 → 2 succeed, remaining 1)
-- Multi-tier booking + atomic rollback when total qty exceeds the event remaining pool
-- Payment failure releases inventory, replays `402`, fresh key succeeds
-- Validation error matrix (no partial state)
+- Multi-tier reserve + pay + atomic rollback when total qty exceeds the event remaining pool
+- Payment decline releases inventory, replays `402` on the failed booking, fresh reservation succeeds
+- Concurrent payment attempts for one booking → exactly one provider charge, one consistent final state
+- Hold elapsed before payment → `410` + `VOIDED` without charging; hold expiry during charge → `410` + `REFUNDED`
 - Reaper expiry is idempotent (second run does not double-restore)
-- Hold expiry during charge triggers compensation → `410` + `REFUNDED`
 - Reaper ticker loop processes holds, logs and stops on cancel; DB-error logging path
 - Idempotency `IN_PROGRESS` timeout (`409`) and caller-context cancellation while waiting
 - Handler 5xx/503 error envelopes with an unreachable DB; CORS preflight; non-test router mode
@@ -225,6 +249,7 @@ backend/
     migrations/001_init.sql
     migrations/002_drop_tier_event_id.sql
     migrations/003_move_capacity_to_events.sql
+    migrations/004_payment_processing_status.sql
   internal/seed/                  # Go/GORM seeding logic + fixed seed IDs
   internal/models/                # GORM models mapped to the schema
   internal/service/               # booking tx, idempotency, payment sim, reaper, catalog
