@@ -24,16 +24,17 @@ func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
 		type holdRow struct {
 			ID      string
 			OrderID string
-			TierID  string
+			EventID string
 			Qty     int
 		}
 		var rows []holdRow
 		if err := tx.Raw(
-			`SELECT id, order_id, tier_id, qty
-			 FROM order_items
-			 WHERE status = 'HELD' AND expires_at <= now()
-			 ORDER BY expires_at, id
-			 FOR UPDATE SKIP LOCKED
+			`SELECT oi.id, oi.order_id, o.event_id, oi.qty
+			 FROM order_items oi
+			 JOIN orders o ON o.id = oi.order_id
+			 WHERE oi.status = 'HELD' AND oi.expires_at <= now()
+			 ORDER BY oi.expires_at, oi.id
+			 FOR UPDATE OF oi SKIP LOCKED
 			 LIMIT 100`,
 		).Scan(&rows).Error; err != nil {
 			return err
@@ -56,8 +57,8 @@ func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
 			// Only the winning transition restores inventory — idempotent.
 			if upd.RowsAffected == 1 {
 				if err := tx.Exec(
-					`UPDATE ticket_tiers SET remaining = remaining + ?, updated_at = now() WHERE id = ?`,
-					r.Qty, r.TierID,
+					`UPDATE events SET remaining = remaining + ?, updated_at = now() WHERE id = ?`,
+					r.Qty, r.EventID,
 				).Error; err != nil {
 					return err
 				}

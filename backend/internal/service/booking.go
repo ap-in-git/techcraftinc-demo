@@ -270,9 +270,9 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 	return res, nil, false, nil
 }
 
-// reserveInventory validates the event/tiers, decrements each tier row
-// atomically in ascending tier-id order (deadlock-safe), then inserts the
-// PENDING_PAYMENT order, PENDING payment and HELD items.
+// reserveInventory validates the event/tiers, atomically decrements the
+// event's single remaining counter by the total requested quantity, then
+// inserts the PENDING_PAYMENT order, PENDING payment and HELD items.
 func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID string, in *normalizedInput) (*reservation, *apiOutcome, error) {
 	var ev models.Event
 	if err := tx.Where("id = ?", in.EventID).First(&ev).Error; err != nil {
@@ -308,8 +308,7 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 
 	lines := make([]reservationLine, 0, len(in.Items))
 	total := 0
-	// in.Items is sorted by TierID by normalizeBookingInput -> deterministic
-	// lock order across concurrent multi-tier requests.
+	totalQty := 0
 	for _, it := range in.Items {
 		t := byID[it.TierID]
 		if it.Qty > t.MaxPerOrder {
@@ -332,30 +331,29 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 			UnitPriceCents: t.PriceCents,
 		})
 		total += it.Qty * t.PriceCents
+		totalQty += it.Qty
 	}
 
-	// Atomic conditional decrement. The row lock is the mutex; the CHECK
-	// (remaining >= 0) is the backstop. Zero rows affected => sold out/conflict.
-	for _, l := range lines {
-		upd := tx.Exec(
-			`UPDATE ticket_tiers
-			 SET remaining = remaining - ?, updated_at = now()
-			 WHERE id = ? AND remaining >= ?`,
-			l.Qty, l.TierID, l.Qty,
+	// Atomic conditional decrement on the event's single inventory pool.
+	// The row lock is the mutex; CHECK (remaining >= 0) is the backstop.
+	// Zero rows affected => sold out/conflict and the whole tx rolls back.
+	upd := tx.Exec(
+		`UPDATE events
+		 SET remaining = remaining - ?, updated_at = now()
+		 WHERE id = ? AND remaining >= ?`,
+		totalQty, in.EventID, totalQty,
+	)
+	if upd.Error != nil {
+		return nil, nil, upd.Error
+	}
+	if upd.RowsAffected == 0 {
+		s.logFor(ctx).Warn("booking rejected: sold out",
+			zap.String("user_id", userID),
+			zap.String("event_id", in.EventID),
+			zap.Int("requested_qty", totalQty),
+			zap.Int("line_items", len(lines)),
 		)
-		if upd.Error != nil {
-			return nil, nil, upd.Error
-		}
-		if upd.RowsAffected == 0 {
-			s.logFor(ctx).Warn("booking rejected: sold out",
-				zap.String("user_id", userID),
-				zap.String("event_id", in.EventID),
-				zap.String("tier_code", l.TierCode),
-				zap.String("tier_id", l.TierID),
-				zap.Int("requested_qty", l.Qty),
-			)
-			return nil, errOutcome(409, "SOLD_OUT", fmt.Sprintf("Not enough %s tickets remaining.", l.TierName)), nil
-		}
+		return nil, errOutcome(409, "SOLD_OUT", "Not enough tickets remaining."), nil
 	}
 
 	// Expiry comes from the DB clock, never the Node/Go process clock.
@@ -588,13 +586,17 @@ func (s *Service) handlePaymentFailure(ctx context.Context, userID, key string, 
 // are skipped.
 func (s *Service) releaseHeldItems(tx *gorm.DB, orderID string) error {
 	type row struct {
-		ID     string
-		TierID string
-		Qty    int
+		ID      string
+		EventID string
+		Qty     int
 	}
 	var rows []row
 	if err := tx.Raw(
-		`SELECT id, tier_id, qty FROM order_items WHERE order_id = ? AND status = 'HELD' ORDER BY id`,
+		`SELECT oi.id, o.event_id, oi.qty
+		 FROM order_items oi
+		 JOIN orders o ON o.id = oi.order_id
+		 WHERE oi.order_id = ? AND oi.status = 'HELD'
+		 ORDER BY oi.id`,
 		orderID,
 	).Scan(&rows).Error; err != nil {
 		return err
@@ -610,8 +612,8 @@ func (s *Service) releaseHeldItems(tx *gorm.DB, orderID string) error {
 		// Only the winning transition restores inventory — exactly once.
 		if upd.RowsAffected == 1 {
 			if err := tx.Exec(
-				`UPDATE ticket_tiers SET remaining = remaining + ?, updated_at = now() WHERE id = ?`,
-				r.Qty, r.TierID,
+				`UPDATE events SET remaining = remaining + ?, updated_at = now() WHERE id = ?`,
+				r.Qty, r.EventID,
 			).Error; err != nil {
 				return err
 			}

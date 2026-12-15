@@ -6,7 +6,7 @@ Backend for the concert ticket booking take-home. PostgreSQL runs in a local **p
 
 - Go 1.25, [Gin](https://github.com/gin-gonic/gin) (HTTP), [GORM](https://gorm.io) (database driver)
 - PostgreSQL 16 in podman (`techcraft-postgres`, host port `5433`)
-- Ticket tiers are global to the single-event app: `ticket_tiers` has no `event_id` (unique `code`), migrations `001_init.sql` + `002_drop_tier_event_id.sql`
+- Inventory (`capacity`, `remaining`) lives on `events`; ticket tiers are global pricing/limits (no `event_id`, unique `code`) — migrations `001_init.sql` + `002_drop_tier_event_id.sql` + `003_move_capacity_to_events.sql`
 - Structured logging with [zap](https://github.com/uber-go/zap) + rotating files (lumberjack)
 - No auth — mocked users via `X-User-Id`
 
@@ -81,7 +81,7 @@ Body:
 
 Seeded IDs:
 
-- Event: `10000000-0000-4000-8000-000000000001`
+- Event: `10000000-0000-4000-8000-000000000001` (capacity 650, remaining 650)
 - VIP (`30000000-…-0001`, $100), Front Row (`…-0002`, $50), GA (`…-0003`, $10)
 - Users: Ava Chen `20000000-…-0001`, Kenji Sato `…-0002`, Zanele Dlamini `…-0003`
 
@@ -117,26 +117,26 @@ Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
 
 ## Booking flow (concurrency-safe)
 
-1. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Then validate the event/tiers, run the atomic conditional decrement per tier in sorted tier-id order (deadlock-safe):
+1. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Then validate the event/tiers and run one atomic conditional decrement on the event's single inventory pool for the total requested quantity across tiers:
    ```sql
-   UPDATE ticket_tiers
-   SET remaining = remaining - $qty, updated_at = now()
-   WHERE id = $tierID AND remaining >= $qty;
+   UPDATE events
+   SET remaining = remaining - $totalQty, updated_at = now()
+   WHERE id = $eventID AND remaining >= $totalQty;
    ```
    Insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and `order_items` (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). Commit — row locks are released before any external call.
 2. **Charge** outside the transaction (simulated, provider ref = `sim_<orderId>`, idempotent per order).
 3. **Tx2 — confirm** on success: conditional `HELD → CONFIRMED` only while `expires_at > now()`; if all lines transition, mark order `PAID` and payment `SUCCEEDED`, write an `order.paid` outbox event, store the idempotency response snapshot and commit.
-4. **Payment failure**: release `HELD → RELEASED` with `remaining = remaining + qty` exactly once per conditional transition, mark order `PAYMENT_FAILED` / payment `FAILED`, store the `402` snapshot.
+4. **Payment failure**: release `HELD → RELEASED` with `events.remaining = remaining + qty` exactly once per conditional transition, mark order `PAYMENT_FAILED` / payment `FAILED`, store the `402` snapshot.
 5. **Expiry race after charge** (hold expired before confirm): items become `EXPIRED` with inventory restored, order `EXPIRED`, payment `REFUNDED`, outbox `payment.refunded` + `order.expired`, store the `410` snapshot.
-6. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE SKIP LOCKED`, conditional `HELD → EXPIRED`, restores inventory once, expires orders with no `HELD` lines left, voids pending payments and completes stale idempotency keys as `410`.
+6. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE OF oi SKIP LOCKED`, conditional `HELD → EXPIRED`, restores the owning event's `remaining` once, expires orders with no `HELD` lines left, voids pending payments and completes stale idempotency keys as `410`.
 
 Invariant checked in tests after every scenario:
 
 ```
-ticket_tiers.remaining = capacity − SUM(qty WHERE order_items.status IN ('HELD','CONFIRMED'))
+events.remaining = events.capacity − SUM(qty of that event's order_items WHERE status IN ('HELD','CONFIRMED'))
 ```
 
-`SELECT * FROM tier_invariant_violations` must return zero rows.
+`SELECT * FROM event_invariant_violations` must return zero rows.
 
 ## Logging & request tracing
 
@@ -203,7 +203,7 @@ Coverage includes:
 - Concurrent duplicate requests with one key → one order, one charge
 - **No oversell under 40 concurrent requests for 10 tickets** → exactly 10 `201`, 30 `409 SOLD_OUT`, remaining `0`, invariant clean
 - No oversell when quantity > 1 (6 requests × qty 2 against capacity 5 → 2 succeed, remaining 1)
-- Multi-tier booking + atomic rollback when a later tier is sold out
+- Multi-tier booking + atomic rollback when total qty exceeds the event remaining pool
 - Payment failure releases inventory, replays `402`, fresh key succeeds
 - Validation error matrix (no partial state)
 - Reaper expiry is idempotent (second run does not double-restore)
@@ -224,6 +224,7 @@ backend/
   internal/database/              # GORM connect, embedded schema migrations
     migrations/001_init.sql
     migrations/002_drop_tier_event_id.sql
+    migrations/003_move_capacity_to_events.sql
   internal/seed/                  # Go/GORM seeding logic + fixed seed IDs
   internal/models/                # GORM models mapped to the schema
   internal/service/               # booking tx, idempotency, payment sim, reaper, catalog

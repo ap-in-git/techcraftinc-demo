@@ -33,13 +33,15 @@ func strPtr(s string) *string { return &s }
 func Apply(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		event := models.Event{
-			ID:       EventID,
-			Slug:     EventSlug,
-			Name:     EventName,
-			Venue:    EventVenue,
-			StartsAt: time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC),
-			Timezone: "America/New_York",
-			Currency: "USD",
+			ID:        EventID,
+			Slug:      EventSlug,
+			Name:      EventName,
+			Venue:     EventVenue,
+			StartsAt:  time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC),
+			Timezone:  "America/New_York",
+			Currency:  "USD",
+			Capacity:  650,
+			Remaining: 650,
 		}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&event).Error; err != nil {
 			return fmt.Errorf("seed event: %w", err)
@@ -57,15 +59,15 @@ func Apply(db *gorm.DB) error {
 		tiers := []models.TicketTier{
 			{
 				ID: VIPTierID, Code: "VIP", Name: "VIP",
-				PriceCents: 10000, Capacity: 50, Remaining: 50, MaxPerOrder: 6, SortOrder: 1,
+				PriceCents: 10000, MaxPerOrder: 6, SortOrder: 1,
 			},
 			{
 				ID: FrontRowTierID, Code: "FRONT_ROW", Name: "Front Row",
-				PriceCents: 5000, Capacity: 100, Remaining: 100, MaxPerOrder: 6, SortOrder: 2,
+				PriceCents: 5000, MaxPerOrder: 6, SortOrder: 2,
 			},
 			{
 				ID: GATierID, Code: "GA", Name: "General Admission",
-				PriceCents: 1000, Capacity: 500, Remaining: 500, MaxPerOrder: 6, SortOrder: 3,
+				PriceCents: 1000, MaxPerOrder: 6, SortOrder: 3,
 			},
 		}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&tiers).Error; err != nil {

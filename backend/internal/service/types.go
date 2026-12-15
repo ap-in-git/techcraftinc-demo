@@ -106,27 +106,28 @@ type PaymentResponse struct {
 	FailureReason *string `json:"failureReason,omitempty"`
 }
 
-// TierView / EventView are the catalog read models.
+// TierView / EventView are the catalog read models. Inventory lives on the
+// event (capacity/remaining); tiers describe pricing and per-order limits.
 type TierView struct {
 	ID          string `json:"id"`
 	Code        string `json:"code"`
 	Name        string `json:"name"`
 	PriceCents  int    `json:"priceCents"`
-	Capacity    int    `json:"capacity"`
-	Remaining   int    `json:"remaining"`
 	MaxPerOrder int    `json:"maxPerOrder"`
-	SoldOut     bool   `json:"soldOut"`
 }
 
 type EventView struct {
-	ID       string     `json:"id"`
-	Slug     string     `json:"slug"`
-	Name     string     `json:"name"`
-	Venue    string     `json:"venue"`
-	StartsAt time.Time  `json:"startsAt"`
-	Timezone string     `json:"timezone"`
-	Currency string     `json:"currency"`
-	Tiers    []TierView `json:"tiers"`
+	ID        string     `json:"id"`
+	Slug      string     `json:"slug"`
+	Name      string     `json:"name"`
+	Venue     string     `json:"venue"`
+	StartsAt  time.Time  `json:"startsAt"`
+	Timezone  string     `json:"timezone"`
+	Currency  string     `json:"currency"`
+	Capacity  int        `json:"capacity"`
+	Remaining int        `json:"remaining"`
+	SoldOut   bool       `json:"soldOut"`
+	Tiers     []TierView `json:"tiers"`
 }
 
 // UserView is the mock-user picker model.

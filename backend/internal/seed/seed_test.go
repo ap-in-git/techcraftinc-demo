@@ -56,37 +56,42 @@ func TestApplyIsIdempotentAndResetRestoresBaseline(t *testing.T) {
 		t.Fatalf("users = %d, want 3", got)
 	}
 
-	// Verify the seeded values.
-	var tiers []struct {
-		Code       string
-		PriceCents int
-		Capacity   int
-		Remaining  int
+	// Verify the seeded values: event owns capacity/remaining, tiers own pricing.
+	var ev struct {
+		StartsAt  time.Time
+		Capacity  int
+		Remaining int
 	}
-	if err := seedDB.Raw(`SELECT code, price_cents, capacity, remaining FROM ticket_tiers ORDER BY sort_order`).Scan(&tiers).Error; err != nil {
+	if err := seedDB.Raw(`SELECT starts_at, capacity, remaining FROM events WHERE id = ?`, seed.EventID).Scan(&ev).Error; err != nil {
+		t.Fatalf("query event: %v", err)
+	}
+	if !ev.StartsAt.UTC().Equal(time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC)) {
+		t.Fatalf("starts_at = %s, want 2026-07-18T23:30:00Z", ev.StartsAt.UTC())
+	}
+	if ev.Capacity != 650 || ev.Remaining != 650 {
+		t.Fatalf("event capacity/remaining = %d/%d, want 650/650", ev.Capacity, ev.Remaining)
+	}
+	var tiers []struct {
+		Code        string
+		PriceCents  int
+		MaxPerOrder int
+	}
+	if err := seedDB.Raw(`SELECT code, price_cents, max_per_order FROM ticket_tiers ORDER BY sort_order`).Scan(&tiers).Error; err != nil {
 		t.Fatalf("query tiers: %v", err)
 	}
 	want := []struct {
 		code  string
 		price int
-		cap   int
-		rem   int
+		max   int
 	}{
-		{"VIP", 10000, 50, 50},
-		{"FRONT_ROW", 5000, 100, 100},
-		{"GA", 1000, 500, 500},
+		{"VIP", 10000, 6},
+		{"FRONT_ROW", 5000, 6},
+		{"GA", 1000, 6},
 	}
 	for i, w := range want {
-		if tiers[i].Code != w.code || tiers[i].PriceCents != w.price || tiers[i].Capacity != w.cap || tiers[i].Remaining != w.rem {
+		if tiers[i].Code != w.code || tiers[i].PriceCents != w.price || tiers[i].MaxPerOrder != w.max {
 			t.Fatalf("tier[%d] = %+v, want %+v", i, tiers[i], w)
 		}
-	}
-	var startsAt time.Time
-	if err := seedDB.Raw(`SELECT starts_at FROM events WHERE id = ?`, seed.EventID).Scan(&startsAt).Error; err != nil {
-		t.Fatalf("query event: %v", err)
-	}
-	if !startsAt.UTC().Equal(time.Date(2026, 7, 18, 23, 30, 0, 0, time.UTC)) {
-		t.Fatalf("starts_at = %s, want 2026-07-18T23:30:00Z", startsAt.UTC())
 	}
 
 	// Diverge from the baseline, then Reset must return to the exact baseline.

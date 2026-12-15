@@ -96,10 +96,10 @@ func TestReaperExpiresHoldsIdempotently(t *testing.T) {
 	          VALUES (?, ?, ?, 2, 1000, 'HELD', now() - interval '1 minute')`, itemID, orderID, svcGAID)
 	mustExec(`INSERT INTO idempotency_keys (user_id, key, request_hash, status, order_id)
 	          VALUES (?, 'expire-key', 'hash', 'IN_PROGRESS', ?)`, svcUserAva, orderID)
-	mustExec(`UPDATE ticket_tiers SET remaining = remaining - 2 WHERE id = ?`, svcGAID)
+	mustExec(`UPDATE events SET remaining = remaining - 2 WHERE id = ?`, svcEventID)
 
-	if got := svcScalar(t, `SELECT remaining FROM ticket_tiers WHERE id = ?`, svcGAID); got != 498 {
-		t.Fatalf("pre-reaper remaining = %d, want 498", got)
+	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 648 {
+		t.Fatalf("pre-reaper remaining = %d, want 648", got)
 	}
 
 	svc := New(svcDB)
@@ -110,8 +110,8 @@ func TestReaperExpiresHoldsIdempotently(t *testing.T) {
 	if expired != 1 {
 		t.Fatalf("expired line items = %d, want 1", expired)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM ticket_tiers WHERE id = ?`, svcGAID); got != 500 {
-		t.Fatalf("remaining after reaper = %d, want 500", got)
+	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+		t.Fatalf("remaining after reaper = %d, want 650", got)
 	}
 	if got := svcScalar(t, `SELECT count(*) FROM order_items WHERE id = ? AND status = 'EXPIRED'`, itemID); got != 1 {
 		t.Fatalf("item not EXPIRED")
@@ -138,8 +138,8 @@ func TestReaperExpiresHoldsIdempotently(t *testing.T) {
 	if expired != 0 {
 		t.Fatalf("second run expired line items = %d, want 0", expired)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM ticket_tiers WHERE id = ?`, svcGAID); got != 500 {
-		t.Fatalf("remaining after second reaper run = %d, want 500", got)
+	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+		t.Fatalf("remaining after second reaper run = %d, want 650", got)
 	}
 	requireInvariant(t)
 }
@@ -179,8 +179,8 @@ func TestHoldExpiryDuringChargeCompensates(t *testing.T) {
 	if env.Error.Code != "HOLD_EXPIRED" {
 		t.Fatalf("error code = %q, want HOLD_EXPIRED", env.Error.Code)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM ticket_tiers WHERE id = ?`, svcGAID); got != 500 {
-		t.Fatalf("remaining = %d, want 500", got)
+	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+		t.Fatalf("remaining = %d, want 650", got)
 	}
 	if got := svcScalar(t, `SELECT count(*) FROM orders WHERE status = 'EXPIRED'`); got != 1 {
 		t.Fatalf("EXPIRED orders = %d, want 1", got)
@@ -216,8 +216,8 @@ func TestHoldExpiryDuringChargeCompensates(t *testing.T) {
 	if got := svcScalar(t, `SELECT count(*) FROM orders`); got != 1 {
 		t.Fatalf("orders after replay = %d, want 1", got)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM ticket_tiers WHERE id = ?`, svcGAID); got != 500 {
-		t.Fatalf("remaining after replay = %d, want 500", got)
+	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+		t.Fatalf("remaining after replay = %d, want 650", got)
 	}
 	requireInvariant(t)
 }
@@ -257,8 +257,8 @@ func TestServiceValidationLeavesNoState(t *testing.T) {
 	if got := svcScalar(t, `SELECT count(*) FROM idempotency_keys`); got != 0 {
 		t.Fatalf("idempotency keys = %d, want 0", got)
 	}
-	if got := svcScalar(t, `SELECT remaining FROM ticket_tiers WHERE id = ?`, svcGAID); got != 500 {
-		t.Fatalf("remaining = %d, want 500", got)
+	if got := svcScalar(t, `SELECT remaining FROM events WHERE id = ?`, svcEventID); got != 650 {
+		t.Fatalf("remaining = %d, want 650", got)
 	}
 
 	if _, err := svc.GetBooking(context.Background(), "bad-id"); !errors.Is(err, ErrNotFound) {

@@ -61,14 +61,17 @@ func (s *Service) eventView(db *gorm.DB, ev models.Event) (*EventView, error) {
 
 func buildEventView(ev models.Event, tiers []models.TicketTier) EventView {
 	view := EventView{
-		ID:       ev.ID,
-		Slug:     ev.Slug,
-		Name:     ev.Name,
-		Venue:    ev.Venue,
-		StartsAt: ev.StartsAt.UTC(),
-		Timezone: ev.Timezone,
-		Currency: ev.Currency,
-		Tiers:    make([]TierView, 0, len(tiers)),
+		ID:        ev.ID,
+		Slug:      ev.Slug,
+		Name:      ev.Name,
+		Venue:     ev.Venue,
+		StartsAt:  ev.StartsAt.UTC(),
+		Timezone:  ev.Timezone,
+		Currency:  ev.Currency,
+		Capacity:  ev.Capacity,
+		Remaining: ev.Remaining,
+		SoldOut:   ev.Remaining <= 0,
+		Tiers:     make([]TierView, 0, len(tiers)),
 	}
 	for _, t := range tiers {
 		view.Tiers = append(view.Tiers, TierView{
@@ -76,10 +79,7 @@ func buildEventView(ev models.Event, tiers []models.TicketTier) EventView {
 			Code:        t.Code,
 			Name:        t.Name,
 			PriceCents:  t.PriceCents,
-			Capacity:    t.Capacity,
-			Remaining:   t.Remaining,
 			MaxPerOrder: t.MaxPerOrder,
-			SoldOut:     t.Remaining <= 0,
 		})
 	}
 	return view

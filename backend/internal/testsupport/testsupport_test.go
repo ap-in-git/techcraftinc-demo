@@ -2,6 +2,8 @@ package testsupport
 
 import (
 	"testing"
+
+	"ticketbooking/internal/seed"
 )
 
 func TestHelpersAgainstTestDatabase(t *testing.T) {
@@ -22,11 +24,11 @@ func TestHelpersAgainstTestDatabase(t *testing.T) {
 		t.Fatalf("expected a user id")
 	}
 
-	if err := SetTierCapacity(db, "GA", 3); err != nil {
-		t.Fatalf("SetTierCapacity: %v", err)
+	if err := SetEventCapacity(db, 3); err != nil {
+		t.Fatalf("SetEventCapacity: %v", err)
 	}
 	var remaining int
-	if err := db.Raw(`SELECT remaining FROM ticket_tiers WHERE code = 'GA'`).Scan(&remaining).Error; err != nil {
+	if err := db.Raw(`SELECT remaining FROM events WHERE id = ?`, seed.EventID).Scan(&remaining).Error; err != nil {
 		t.Fatalf("query remaining: %v", err)
 	}
 	if remaining != 3 {
@@ -53,8 +55,8 @@ func TestHelpersAgainstTestDatabase(t *testing.T) {
 	if _, err := CreateUser(db, "Closed"); err == nil {
 		t.Fatalf("expected CreateUser to fail on a closed connection")
 	}
-	if err := SetTierCapacity(db, "GA", 1); err == nil {
-		t.Fatalf("expected SetTierCapacity to fail on a closed connection")
+	if err := SetEventCapacity(db, 1); err == nil {
+		t.Fatalf("expected SetEventCapacity to fail on a closed connection")
 	}
 	if _, err := InvariantViolations(db); err == nil {
 		t.Fatalf("expected InvariantViolations to fail on a closed connection")

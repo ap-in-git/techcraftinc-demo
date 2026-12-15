@@ -151,7 +151,7 @@ func TestRunReaperProcessesAndStops(t *testing.T) {
 		itemID, orderID, svcGAID).Error; err != nil {
 		t.Fatalf("insert item: %v", err)
 	}
-	if err := svcDB.Exec(`UPDATE ticket_tiers SET remaining = remaining - 1 WHERE id = ?`, svcGAID).Error; err != nil {
+	if err := svcDB.Exec(`UPDATE events SET remaining = remaining - 1 WHERE id = ?`, svcEventID).Error; err != nil {
 		t.Fatalf("decrement: %v", err)
 	}
 
@@ -181,11 +181,11 @@ func TestRunReaperProcessesAndStops(t *testing.T) {
 	}
 
 	var remaining int
-	if err := svcDB.Raw(`SELECT remaining FROM ticket_tiers WHERE id = ?`, svcGAID).Scan(&remaining).Error; err != nil {
+	if err := svcDB.Raw(`SELECT remaining FROM events WHERE id = ?`, svcEventID).Scan(&remaining).Error; err != nil {
 		t.Fatalf("query remaining: %v", err)
 	}
-	if remaining != 500 {
-		t.Fatalf("remaining = %d, want 500", remaining)
+	if remaining != 650 {
+		t.Fatalf("remaining = %d, want 650", remaining)
 	}
 
 	// Already-cancelled context returns immediately (start/stop logs only).

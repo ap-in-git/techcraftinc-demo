@@ -158,19 +158,19 @@ func scalarInt(t *testing.T, query string, args ...any) int64 {
 	return n
 }
 
-func remaining(t *testing.T, tierID string) int {
+func remaining(t *testing.T) int {
 	t.Helper()
-	return int(scalarInt(t, `SELECT remaining FROM ticket_tiers WHERE id = ?`, tierID))
+	return int(scalarInt(t, `SELECT remaining FROM events WHERE id = ?`, eventID))
 }
 
 func assertInvariant(t *testing.T) {
 	t.Helper()
 	var violations int
-	if err := testDB.Raw(`SELECT count(*) FROM tier_invariant_violations`).Scan(&violations).Error; err != nil {
+	if err := testDB.Raw(`SELECT count(*) FROM event_invariant_violations`).Scan(&violations).Error; err != nil {
 		t.Fatalf("invariant query: %v", err)
 	}
 	if violations != 0 {
-		t.Fatalf("expected 0 tier invariant violations, got %d", violations)
+		t.Fatalf("expected 0 event invariant violations, got %d", violations)
 	}
 }
 
@@ -193,25 +193,24 @@ func TestHealthAndCatalog(t *testing.T) {
 	if ev.Name != "Midnight Sky Tour — Live in Concert" || ev.Currency != "USD" {
 		t.Fatalf("unexpected event: %+v", ev)
 	}
+	if ev.Capacity != 650 || ev.Remaining != 650 || ev.SoldOut {
+		t.Fatalf("event inventory = capacity %d remaining %d soldOut %v, want 650/650/false",
+			ev.Capacity, ev.Remaining, ev.SoldOut)
+	}
 	if len(ev.Tiers) != 3 {
 		t.Fatalf("expected 3 tiers, got %d", len(ev.Tiers))
 	}
-	want := map[string]struct {
-		price     int
-		remaining int
-	}{
-		"VIP":       {10000, 50},
-		"FRONT_ROW": {5000, 100},
-		"GA":        {1000, 500},
-	}
+	wantPrice := map[string]int{"VIP": 10000, "FRONT_ROW": 5000, "GA": 1000}
 	for _, tier := range ev.Tiers {
-		w, ok := want[tier.Code]
+		w, ok := wantPrice[tier.Code]
 		if !ok {
 			t.Fatalf("unexpected tier code %q", tier.Code)
 		}
-		if tier.PriceCents != w.price || tier.Remaining != w.remaining {
-			t.Fatalf("tier %s = price %d remaining %d, want price %d remaining %d",
-				tier.Code, tier.PriceCents, tier.Remaining, w.price, w.remaining)
+		if tier.PriceCents != w {
+			t.Fatalf("tier %s price = %d, want %d", tier.Code, tier.PriceCents, w)
+		}
+		if tier.MaxPerOrder != 6 {
+			t.Fatalf("tier %s maxPerOrder = %d, want 6", tier.Code, tier.MaxPerOrder)
 		}
 	}
 
@@ -260,8 +259,8 @@ func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
 	if booking.Payment == nil || booking.Payment.Status != "SUCCEEDED" || booking.Payment.ProviderRef == nil {
 		t.Fatalf("unexpected payment: %+v", booking.Payment)
 	}
-	if got := remaining(t, gaTierID); got != 498 {
-		t.Fatalf("GA remaining = %d, want 498", got)
+	if got := remaining(t); got != 648 {
+		t.Fatalf("GA remaining = %d, want 648", got)
 	}
 	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
 		t.Fatalf("orders = %d, want 1", n)
@@ -292,8 +291,8 @@ func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
 	if n := scalarInt(t, `SELECT count(*) FROM payments`); n != 1 {
 		t.Fatalf("payments after replay = %d, want 1", n)
 	}
-	if got := remaining(t, gaTierID); got != 498 {
-		t.Fatalf("GA remaining after replay = %d, want 498", got)
+	if got := remaining(t); got != 648 {
+		t.Fatalf("GA remaining after replay = %d, want 648", got)
 	}
 
 	// GET booking and list user bookings.
@@ -323,8 +322,8 @@ func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
 	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
 		t.Fatalf("orders after reused key = %d, want 1", n)
 	}
-	if got := remaining(t, gaTierID); got != 498 {
-		t.Fatalf("GA remaining after reused key = %d, want 498", got)
+	if got := remaining(t); got != 648 {
+		t.Fatalf("GA remaining after reused key = %d, want 648", got)
 	}
 }
 
@@ -387,15 +386,15 @@ func TestConcurrentIdempotentRequests(t *testing.T) {
 	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'SUCCEEDED'`); got != 1 {
 		t.Fatalf("succeeded payments = %d, want 1", got)
 	}
-	if got := remaining(t, gaTierID); got != 499 {
-		t.Fatalf("GA remaining = %d, want 499", got)
+	if got := remaining(t); got != 649 {
+		t.Fatalf("GA remaining = %d, want 649", got)
 	}
 	assertInvariant(t)
 }
 
 func TestNoOversellUnderConcurrency(t *testing.T) {
 	resetDB(t)
-	if err := testsupport.SetTierCapacity(testDB, "GA", 10); err != nil {
+	if err := testsupport.SetEventCapacity(testDB, 10); err != nil {
 		t.Fatalf("set capacity: %v", err)
 	}
 
@@ -445,7 +444,7 @@ func TestNoOversellUnderConcurrency(t *testing.T) {
 	if counts[http.StatusInternalServerError] != 0 {
 		t.Fatalf("unexpected 500s: %d", counts[http.StatusInternalServerError])
 	}
-	if got := remaining(t, gaTierID); got != 0 {
+	if got := remaining(t); got != 0 {
 		t.Fatalf("GA remaining = %d, want 0", got)
 	}
 	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PAID'`); got != 10 {
@@ -462,7 +461,7 @@ func TestNoOversellUnderConcurrency(t *testing.T) {
 
 func TestNoOversellWithQuantityGreaterThanOne(t *testing.T) {
 	resetDB(t)
-	if err := testsupport.SetTierCapacity(testDB, "GA", 5); err != nil {
+	if err := testsupport.SetEventCapacity(testDB, 5); err != nil {
 		t.Fatalf("set capacity: %v", err)
 	}
 
@@ -509,7 +508,7 @@ func TestNoOversellWithQuantityGreaterThanOne(t *testing.T) {
 	if created != 2 || conflicts != 4 {
 		t.Fatalf("created=%d conflicts=%d, want 2 and 4", created, conflicts)
 	}
-	if got := remaining(t, gaTierID); got != 1 {
+	if got := remaining(t); got != 1 {
 		t.Fatalf("GA remaining = %d, want 1", got)
 	}
 	if got := scalarInt(t, `SELECT COALESCE(SUM(qty), 0) FROM order_items WHERE status = 'CONFIRMED'`); got != 4 {
@@ -520,14 +519,11 @@ func TestNoOversellWithQuantityGreaterThanOne(t *testing.T) {
 
 func TestMultiTierBookingAndAtomicRollback(t *testing.T) {
 	resetDB(t)
-	if err := testsupport.SetTierCapacity(testDB, "VIP", 3); err != nil {
-		t.Fatalf("set VIP capacity: %v", err)
-	}
-	if err := testsupport.SetTierCapacity(testDB, "GA", 2); err != nil {
-		t.Fatalf("set GA capacity: %v", err)
+	if err := testsupport.SetEventCapacity(testDB, 4); err != nil {
+		t.Fatalf("set event capacity: %v", err)
 	}
 
-	// Success: 2 VIP + 1 GA = 21000 cents.
+	// Success: 2 VIP + 1 GA = 21000 cents, 3 tickets from the event pool.
 	body := bookingBody(eventID, "", item{TierID: vipTierID, Qty: 2}, item{TierID: gaTierID, Qty: 1})
 	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "multi-ok", body)
 	if status != http.StatusCreated {
@@ -545,19 +541,19 @@ func TestMultiTierBookingAndAtomicRollback(t *testing.T) {
 			t.Fatalf("item not confirmed: %+v", it)
 		}
 	}
-	if remaining(t, vipTierID) != 1 || remaining(t, gaTierID) != 1 {
-		t.Fatalf("remaining VIP=%d GA=%d, want 1 and 1", remaining(t, vipTierID), remaining(t, gaTierID))
+	if got := remaining(t); got != 1 {
+		t.Fatalf("event remaining = %d, want 1", got)
 	}
 	assertInvariant(t)
 
-	// Partial failure: 1 VIP + 2 GA (only 1 GA left) -> 409, VIP decrement rolled back.
+	// Failure: 1 VIP + 2 GA = 3 tickets, only 1 left -> 409, nothing reserved.
 	body2 := bookingBody(eventID, "", item{TierID: vipTierID, Qty: 1}, item{TierID: gaTierID, Qty: 2})
 	status, respBody = do(t, http.MethodPost, "/api/bookings", userKenji, "multi-fail", body2)
 	if status != http.StatusConflict || errCode(t, respBody) != "SOLD_OUT" {
 		t.Fatalf("status=%d body=%s", status, respBody)
 	}
-	if remaining(t, vipTierID) != 1 || remaining(t, gaTierID) != 1 {
-		t.Fatalf("after rollback remaining VIP=%d GA=%d, want 1 and 1", remaining(t, vipTierID), remaining(t, gaTierID))
+	if got := remaining(t); got != 1 {
+		t.Fatalf("after rollback event remaining = %d, want 1", got)
 	}
 	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 1 {
 		t.Fatalf("orders = %d, want 1 (failed reservation must not create an order)", got)
@@ -573,7 +569,7 @@ func TestMultiTierBookingAndAtomicRollback(t *testing.T) {
 
 func TestPaymentFailureReleasesInventoryAndReplays(t *testing.T) {
 	resetDB(t)
-	if err := testsupport.SetTierCapacity(testDB, "GA", 5); err != nil {
+	if err := testsupport.SetEventCapacity(testDB, 5); err != nil {
 		t.Fatalf("set capacity: %v", err)
 	}
 
@@ -582,7 +578,7 @@ func TestPaymentFailureReleasesInventoryAndReplays(t *testing.T) {
 	if status != http.StatusPaymentRequired || errCode(t, respBody) != "PAYMENT_FAILED" {
 		t.Fatalf("status=%d body=%s", status, respBody)
 	}
-	if got := remaining(t, gaTierID); got != 5 {
+	if got := remaining(t); got != 5 {
 		t.Fatalf("GA remaining = %d, want 5 (release restores inventory)", got)
 	}
 	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PAYMENT_FAILED'`); got != 1 {
@@ -601,7 +597,7 @@ func TestPaymentFailureReleasesInventoryAndReplays(t *testing.T) {
 	if status != http.StatusPaymentRequired || errCode(t, respBody2) != "PAYMENT_FAILED" {
 		t.Fatalf("replay status=%d body=%s", status, respBody2)
 	}
-	if got := remaining(t, gaTierID); got != 5 {
+	if got := remaining(t); got != 5 {
 		t.Fatalf("GA remaining after replay = %d, want 5", got)
 	}
 	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 1 {
@@ -614,7 +610,7 @@ func TestPaymentFailureReleasesInventoryAndReplays(t *testing.T) {
 	if status != http.StatusCreated {
 		t.Fatalf("retry status=%d body=%s", status, respBody)
 	}
-	if got := remaining(t, gaTierID); got != 3 {
+	if got := remaining(t); got != 3 {
 		t.Fatalf("GA remaining = %d, want 3", got)
 	}
 	assertInvariant(t)
@@ -665,8 +661,8 @@ func TestValidationErrors(t *testing.T) {
 	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 0 {
 		t.Fatalf("orders created by rejected requests = %d, want 0", got)
 	}
-	if got := remaining(t, gaTierID); got != 500 {
-		t.Fatalf("GA remaining = %d, want 500", got)
+	if got := remaining(t); got != 650 {
+		t.Fatalf("GA remaining = %d, want 650", got)
 	}
 
 	status, body := do(t, http.MethodGet, "/api/users/00000000-0000-4000-8000-000000009999/bookings", "", "", nil)

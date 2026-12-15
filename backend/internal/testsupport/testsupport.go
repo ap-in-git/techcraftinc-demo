@@ -61,18 +61,18 @@ func CreateUser(db *gorm.DB, name string) (string, error) {
 	return id, nil
 }
 
-// SetTierCapacity updates the seeded tier with the given code to a custom
-// capacity and remaining count (used by tests to create small contention pools).
-func SetTierCapacity(db *gorm.DB, code string, capacity int) error {
+// SetEventCapacity sets the seeded event's capacity and remaining count
+// (used by tests to create small contention pools).
+func SetEventCapacity(db *gorm.DB, capacity int) error {
 	return db.Exec(
-		`UPDATE ticket_tiers SET capacity = ?, remaining = ?, max_per_order = ? WHERE code = ?`,
-		capacity, capacity, capacity, code,
+		`UPDATE events SET capacity = ?, remaining = ? WHERE id = ?`,
+		capacity, capacity, seed.EventID,
 	).Error
 }
 
-// InvariantViolations returns the number of rows in tier_invariant_violations.
+// InvariantViolations returns the number of rows in event_invariant_violations.
 func InvariantViolations(db *gorm.DB) (int, error) {
 	var n int
-	err := db.Raw(`SELECT count(*) FROM tier_invariant_violations`).Scan(&n).Error
+	err := db.Raw(`SELECT count(*) FROM event_invariant_violations`).Scan(&n).Error
 	return n, err
 }
