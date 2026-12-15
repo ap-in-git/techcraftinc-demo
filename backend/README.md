@@ -302,7 +302,7 @@ go run ./cmd/loadtest -requests 50000 -concurrency 1000 \
 ```
 
 - 50,000 requests (50,000 unique users) in **7.72s** → **~6,481 req/s**
-- **500 × 201** (GA quota reserved) · **49,500 × 409** (sold out) · 621 transient `connection_reset` retried with the same `Idempotency-Key` → **0 final client errors**, no 5xx
+- **500 × 201** (GA quota reserved) · **49,500 × 409** (sold out) · 621 transient `connection_reset` events retried with the same `Idempotency-Key` → **0 final client errors**, no 5xx
 - latency: avg 153ms · p50 112ms · **p95 362ms** (&lt; 500ms target) · p99 1.187s · max 2.544s
 - DB after: exactly 500 orders, 500 order items, 500 idempotency keys; GA remaining 0, event remaining 150 (VIP 50 + Front Row 100); `event_invariant_violations` 0 → no oversell and retries idempotent.
 
