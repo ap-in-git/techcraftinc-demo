@@ -26,8 +26,8 @@ func (s *Service) GetEvent(ctx context.Context, eventID string) (*EventView, err
 }
 
 // ListEvents returns all events with their tiers in two queries total:
-// one SELECT for events and one batched SELECT ... WHERE event_id IN (...)
-// for every event's tiers (grouped in memory), avoiding the N+1 pattern.
+// one SELECT for events and one SELECT for the global ticket tiers (tiers are
+// no longer tied to an event, so every event shares the same tier set).
 func (s *Service) ListEvents(ctx context.Context) ([]EventView, error) {
 	db := s.db.WithContext(ctx)
 	var events []models.Event
@@ -38,33 +38,21 @@ func (s *Service) ListEvents(ctx context.Context) ([]EventView, error) {
 		return []EventView{}, nil
 	}
 
-	eventIDs := make([]string, 0, len(events))
-	for _, ev := range events {
-		eventIDs = append(eventIDs, ev.ID)
-	}
-
-	// One batched query for all tiers, grouped by event in memory.
-	var allTiers []models.TicketTier
-	if err := db.Where("event_id IN ?", eventIDs).
-		Order("sort_order ASC, id ASC").
-		Find(&allTiers).Error; err != nil {
+	var tiers []models.TicketTier
+	if err := db.Order("sort_order ASC, id ASC").Find(&tiers).Error; err != nil {
 		return nil, err
-	}
-	tiersByEvent := make(map[string][]models.TicketTier, len(events))
-	for _, t := range allTiers {
-		tiersByEvent[t.EventID] = append(tiersByEvent[t.EventID], t)
 	}
 
 	out := make([]EventView, 0, len(events))
 	for _, ev := range events {
-		out = append(out, buildEventView(ev, tiersByEvent[ev.ID]))
+		out = append(out, buildEventView(ev, tiers))
 	}
 	return out, nil
 }
 
 func (s *Service) eventView(db *gorm.DB, ev models.Event) (*EventView, error) {
 	var tiers []models.TicketTier
-	if err := db.Where("event_id = ?", ev.ID).Order("sort_order ASC, id ASC").Find(&tiers).Error; err != nil {
+	if err := db.Order("sort_order ASC, id ASC").Find(&tiers).Error; err != nil {
 		return nil, err
 	}
 	view := buildEventView(ev, tiers)

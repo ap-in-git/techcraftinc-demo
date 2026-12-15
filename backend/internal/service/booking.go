@@ -291,15 +291,15 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 		ids[i] = it.TierID
 	}
 	var tiers []models.TicketTier
-	if err := tx.Where("event_id = ? AND id IN ?", in.EventID, ids).Find(&tiers).Error; err != nil {
+	if err := tx.Where("id IN ?", ids).Find(&tiers).Error; err != nil {
 		return nil, nil, err
 	}
 	if len(tiers) != len(ids) {
-		s.logFor(ctx).Warn("booking rejected: tier not on event",
+		s.logFor(ctx).Warn("booking rejected: tier not found",
 			zap.String("user_id", userID),
 			zap.String("event_id", in.EventID),
 		)
-		return nil, errOutcome(400, "INVALID_TIER", "One or more tiers do not exist for this event."), nil
+		return nil, errOutcome(400, "INVALID_TIER", "One or more ticket tiers were not found."), nil
 	}
 	byID := make(map[string]models.TicketTier, len(tiers))
 	for _, t := range tiers {
@@ -340,8 +340,8 @@ func (s *Service) reserveInventory(ctx context.Context, tx *gorm.DB, userID stri
 		upd := tx.Exec(
 			`UPDATE ticket_tiers
 			 SET remaining = remaining - ?, updated_at = now()
-			 WHERE id = ? AND event_id = ? AND remaining >= ?`,
-			l.Qty, l.TierID, in.EventID, l.Qty,
+			 WHERE id = ? AND remaining >= ?`,
+			l.Qty, l.TierID, l.Qty,
 		)
 		if upd.Error != nil {
 			return nil, nil, upd.Error

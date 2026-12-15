@@ -23,27 +23,20 @@ func (l *countingLogger) Trace(ctx context.Context, begin time.Time, fc func() (
 	}
 }
 
-// ListEvents must load every event's tiers in one batched query (2 SELECTs
-// total: events + tiers), not one query per event (N+1).
+// ListEvents must load events and the global ticket tiers in two SELECTs
+// regardless of how many events exist, and every event carries the same tiers.
 func TestListEventsBatchesTierQueries(t *testing.T) {
 	resetSvcDB(t)
 
-	// Extra event with two tiers and another event with zero tiers.
+	// Two extra events; ticket tiers are global and not tied to an event.
 	if err := svcDB.Exec(`INSERT INTO events (id, slug, name, venue, starts_at, timezone, currency)
-		VALUES ('40000000-0000-4000-8000-000000000002', 'second-show', 'Second Show', 'Harbor Hall',
-		        '2026-08-01T20:00:00Z', 'UTC', 'USD')`).Error; err != nil {
-		t.Fatalf("insert second event: %v", err)
-	}
-	if err := svcDB.Exec(`INSERT INTO ticket_tiers (id, event_id, code, name, price_cents, capacity, remaining, max_per_order, sort_order)
 		VALUES
-		  ('50000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000002', 'VIP', 'VIP', 20000, 10, 10, 2, 1),
-		  ('50000000-0000-4000-8000-000000000002', '40000000-0000-4000-8000-000000000002', 'GA', 'GA', 1500, 40, 0, 4, 2)`).Error; err != nil {
-		t.Fatalf("insert second event tiers: %v", err)
+		  ('40000000-0000-4000-8000-000000000002', 'second-show', 'Second Show', 'Harbor Hall', '2026-08-01T20:00:00Z', 'UTC', 'USD'),
+		  ('40000000-0000-4000-8000-000000000003', 'third-show', 'Third Show', 'Arena Two', '2026-09-01T20:00:00Z', 'UTC', 'USD')`).Error; err != nil {
+		t.Fatalf("insert extra events: %v", err)
 	}
-	if err := svcDB.Exec(`INSERT INTO events (id, slug, name, venue, starts_at, timezone, currency)
-		VALUES ('40000000-0000-4000-8000-000000000003', 'no-tier-show', 'No Tier Show', 'Empty Room',
-		        '2026-09-01T20:00:00Z', 'UTC', 'USD')`).Error; err != nil {
-		t.Fatalf("insert third event: %v", err)
+	if err := svcDB.Exec(`UPDATE ticket_tiers SET remaining = 0 WHERE code = 'GA'`).Error; err != nil {
+		t.Fatalf("sold out GA: %v", err)
 	}
 
 	cl := &countingLogger{Interface: logger.Default.LogMode(logger.Silent)}
@@ -57,32 +50,31 @@ func TestListEventsBatchesTierQueries(t *testing.T) {
 		t.Fatalf("events = %d, want 3", len(events))
 	}
 	if cl.selects != 2 {
-		t.Fatalf("ListEvents issued %d SELECT queries, want 2 (events + batched tiers)", cl.selects)
+		t.Fatalf("ListEvents issued %d SELECT queries, want 2 (events + tiers)", cl.selects)
 	}
 
-	// Ordered by starts_at, tiers grouped per event and ordered by sort_order.
-	if events[0].Slug != "midnight-sky-tour" || events[1].Slug != "second-show" || events[2].Slug != "no-tier-show" {
+	// Ordered by starts_at.
+	if events[0].Slug != "midnight-sky-tour" || events[1].Slug != "second-show" || events[2].Slug != "third-show" {
 		t.Fatalf("unexpected event order: %s, %s, %s", events[0].Slug, events[1].Slug, events[2].Slug)
 	}
-	if len(events[0].Tiers) != 3 {
-		t.Fatalf("seed event tiers = %d, want 3", len(events[0].Tiers))
-	}
-	if len(events[1].Tiers) != 2 {
-		t.Fatalf("second event tiers = %d, want 2", len(events[1].Tiers))
-	}
-	if events[1].Tiers[0].Code != "VIP" || events[1].Tiers[1].Code != "GA" {
-		t.Fatalf("second event tier order = %s, %s", events[1].Tiers[0].Code, events[1].Tiers[1].Code)
-	}
-	if events[1].Tiers[1].Remaining != 0 || !events[1].Tiers[1].SoldOut {
-		t.Fatalf("expected second event GA to be sold out: %+v", events[1].Tiers[1])
-	}
-	if events[2].Tiers == nil || len(events[2].Tiers) != 0 {
-		t.Fatalf("event with no tiers should have an empty non-nil tiers slice, got %#v", events[2].Tiers)
-	}
 
-	// Sanity: event-specific data is not mixed across events.
-	if events[1].Tiers[0].PriceCents != 20000 || events[0].Tiers[0].PriceCents != 10000 {
-		t.Fatalf("tier data leaked across events: seed=%d second=%d", events[0].Tiers[0].PriceCents, events[1].Tiers[0].PriceCents)
+	// Every event gets the same global tiers ordered VIP, FRONT_ROW, GA.
+	for i, ev := range events {
+		if len(ev.Tiers) != 3 {
+			t.Fatalf("event[%d] tiers = %d, want 3", i, len(ev.Tiers))
+		}
+		if ev.Tiers[0].Code != "VIP" || ev.Tiers[1].Code != "FRONT_ROW" || ev.Tiers[2].Code != "GA" {
+			t.Fatalf("event[%d] tier order = %s, %s, %s", i, ev.Tiers[0].Code, ev.Tiers[1].Code, ev.Tiers[2].Code)
+		}
+		if ev.Tiers[0].PriceCents != 10000 || ev.Tiers[1].PriceCents != 5000 || ev.Tiers[2].PriceCents != 1000 {
+			t.Fatalf("event[%d] unexpected tier prices: %+v", i, ev.Tiers)
+		}
+		if ev.Tiers[2].Remaining != 0 || !ev.Tiers[2].SoldOut {
+			t.Fatalf("event[%d] GA should be sold out: %+v", i, ev.Tiers[2])
+		}
+	}
+	if events[0].Tiers[0].ID != events[1].Tiers[0].ID {
+		t.Fatalf("expected shared global tier IDs across events")
 	}
 }
 
@@ -98,5 +90,23 @@ func TestListEventsWithNoEvents(t *testing.T) {
 	}
 	if events == nil || len(events) != 0 {
 		t.Fatalf("events = %#v, want empty non-nil slice", events)
+	}
+}
+
+func TestListEventsWithNoTiers(t *testing.T) {
+	resetSvcDB(t)
+	if err := svcDB.Exec(`TRUNCATE TABLE ticket_tiers CASCADE`).Error; err != nil {
+		t.Fatalf("truncate tiers: %v", err)
+	}
+	svc := New(svcDB)
+	events, err := svc.ListEvents(context.Background())
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events))
+	}
+	if events[0].Tiers == nil || len(events[0].Tiers) != 0 {
+		t.Fatalf("expected empty non-nil tiers slice, got %#v", events[0].Tiers)
 	}
 }

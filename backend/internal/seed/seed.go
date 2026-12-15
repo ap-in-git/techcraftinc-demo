@@ -56,15 +56,15 @@ func Apply(db *gorm.DB) error {
 
 		tiers := []models.TicketTier{
 			{
-				ID: VIPTierID, EventID: EventID, Code: "VIP", Name: "VIP",
+				ID: VIPTierID, Code: "VIP", Name: "VIP",
 				PriceCents: 10000, Capacity: 50, Remaining: 50, MaxPerOrder: 6, SortOrder: 1,
 			},
 			{
-				ID: FrontRowTierID, EventID: EventID, Code: "FRONT_ROW", Name: "Front Row",
+				ID: FrontRowTierID, Code: "FRONT_ROW", Name: "Front Row",
 				PriceCents: 5000, Capacity: 100, Remaining: 100, MaxPerOrder: 6, SortOrder: 2,
 			},
 			{
-				ID: GATierID, EventID: EventID, Code: "GA", Name: "General Admission",
+				ID: GATierID, Code: "GA", Name: "General Admission",
 				PriceCents: 1000, Capacity: 500, Remaining: 500, MaxPerOrder: 6, SortOrder: 3,
 			},
 		}

@@ -6,6 +6,7 @@ Backend for the concert ticket booking take-home. PostgreSQL runs in a local **p
 
 - Go 1.25, [Gin](https://github.com/gin-gonic/gin) (HTTP), [GORM](https://gorm.io) (database driver)
 - PostgreSQL 16 in podman (`techcraft-postgres`, host port `5433`)
+- Ticket tiers are global to the single-event app: `ticket_tiers` has no `event_id` (unique `code`), migrations `001_init.sql` + `002_drop_tier_event_id.sql`
 - Structured logging with [zap](https://github.com/uber-go/zap) + rotating files (lumberjack)
 - No auth — mocked users via `X-User-Id`
 
@@ -120,7 +121,7 @@ Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
    ```sql
    UPDATE ticket_tiers
    SET remaining = remaining - $qty, updated_at = now()
-   WHERE id = $tierID AND event_id = $eventID AND remaining >= $qty;
+   WHERE id = $tierID AND remaining >= $qty;
    ```
    Insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and `order_items` (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). Commit — row locks are released before any external call.
 2. **Charge** outside the transaction (simulated, provider ref = `sim_<orderId>`, idempotent per order).
@@ -164,7 +165,7 @@ The service logs each state transition with order/correlation fields (all inheri
 | `idempotency replay` | INFO | `user_id`, `idempotency_key`, `status` |
 | `idempotency key reused with different payload` | WARN | `user_id`, `idempotency_key` |
 | `idempotency key still in progress` | WARN | `user_id`, `idempotency_key` |
-| `booking rejected: sold out` / `event not found` / `tier not on event` / `quantity exceeds per-order limit` | WARN | `event_id`, `tier_code`, `tier_id`, `requested_qty`, … |
+| `booking rejected: sold out` / `event not found` / `tier not found` / `quantity exceeds per-order limit` | WARN | `event_id`, `tier_code`, `tier_id`, `requested_qty`, … |
 | `payment declined; hold released` | WARN | `order_id`, `provider_ref`, `failure_reason`, `payment_status=FAILED` |
 | `hold expired before confirm; charge refunded` | WARN | `order_id`, `provider_ref`, `order_status=EXPIRED`, `payment_status=REFUNDED` |
 | `hold reaper expired holds` | INFO | `line_items` |
@@ -222,6 +223,7 @@ backend/
   internal/logger/                # zap setup, context logger, GORM SQL logger
   internal/database/              # GORM connect, embedded schema migrations
     migrations/001_init.sql
+    migrations/002_drop_tier_event_id.sql
   internal/seed/                  # Go/GORM seeding logic + fixed seed IDs
   internal/models/                # GORM models mapped to the schema
   internal/service/               # booking tx, idempotency, payment sim, reaper, catalog

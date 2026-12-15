@@ -28,7 +28,6 @@ func (Event) TableName() string { return "events" }
 
 type TicketTier struct {
 	ID          string    `gorm:"column:id;primaryKey" json:"id"`
-	EventID     string    `gorm:"column:event_id" json:"eventId"`
 	Code        string    `gorm:"column:code" json:"code"`
 	Name        string    `gorm:"column:name" json:"name"`
 	PriceCents  int       `gorm:"column:price_cents" json:"priceCents"`
