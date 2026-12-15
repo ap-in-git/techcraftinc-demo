@@ -1,0 +1,144 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// ExpireHoldsOnce claims a batch of expired HELD items with SKIP LOCKED,
+// transitions each to EXPIRED and restores inventory exactly once. If an order
+// has no HELD items left and is still PENDING_PAYMENT, it becomes EXPIRED, a
+// PENDING payment is VOIDED, any stale IN_PROGRESS idempotency snapshot is
+// completed with a 410, and an order.expired event is written to the outbox.
+//
+// Returns the number of expired line items.
+func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
+	expired := 0
+
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		type holdRow struct {
+			ID      string
+			OrderID string
+			TierID  string
+			Qty     int
+		}
+		var rows []holdRow
+		if err := tx.Raw(
+			`SELECT id, order_id, tier_id, qty
+			 FROM order_items
+			 WHERE status = 'HELD' AND expires_at <= now()
+			 ORDER BY expires_at, id
+			 FOR UPDATE SKIP LOCKED
+			 LIMIT 100`,
+		).Scan(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+
+		affectedOrders := make(map[string]struct{})
+		for _, r := range rows {
+			upd := tx.Exec(
+				`UPDATE order_items
+				 SET status = 'EXPIRED', updated_at = now()
+				 WHERE id = ? AND status = 'HELD' AND expires_at <= now()`,
+				r.ID,
+			)
+			if upd.Error != nil {
+				return upd.Error
+			}
+			// Only the winning transition restores inventory — idempotent.
+			if upd.RowsAffected == 1 {
+				if err := tx.Exec(
+					`UPDATE ticket_tiers SET remaining = remaining + ?, updated_at = now() WHERE id = ?`,
+					r.Qty, r.TierID,
+				).Error; err != nil {
+					return err
+				}
+				expired++
+				affectedOrders[r.OrderID] = struct{}{}
+			}
+		}
+
+		for orderID := range affectedOrders {
+			var heldLeft int64
+			if err := tx.Raw(
+				`SELECT count(*) FROM order_items WHERE order_id = ? AND status = 'HELD'`, orderID,
+			).Scan(&heldLeft).Error; err != nil {
+				return err
+			}
+			if heldLeft > 0 {
+				continue
+			}
+			upd := tx.Exec(
+				`UPDATE orders SET status = 'EXPIRED', updated_at = now()
+				 WHERE id = ? AND status = 'PENDING_PAYMENT'`, orderID,
+			)
+			if upd.Error != nil {
+				return upd.Error
+			}
+			if upd.RowsAffected == 0 {
+				continue
+			}
+			if err := tx.Exec(
+				`UPDATE payments SET status = 'VOIDED', updated_at = now()
+				 WHERE order_id = ? AND status = 'PENDING'`, orderID,
+			).Error; err != nil {
+				return err
+			}
+			expiredBody, _ := json.Marshal(ErrorEnvelope{Error: ErrorBody{
+				Code:    "HOLD_EXPIRED",
+				Message: "Your reservation expired before payment completed.",
+			}})
+			if err := tx.Exec(
+				`UPDATE idempotency_keys
+				 SET status = 'COMPLETED', response_status = 410, response_body = ?::jsonb, updated_at = now()
+				 WHERE order_id = ? AND status = 'IN_PROGRESS'`,
+				string(expiredBody), orderID,
+			).Error; err != nil {
+				return err
+			}
+			if err := insertOutbox(tx, "order", orderID, "order.expired", map[string]any{
+				"orderId": orderID,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("expire holds: %w", err)
+	}
+	return expired, nil
+}
+
+// RunReaper runs ExpireHoldsOnce on a ticker until ctx is cancelled.
+func (s *Service) RunReaper(ctx context.Context, interval time.Duration, logf func(string, ...any)) {
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			n, err := s.ExpireHoldsOnce(ctx)
+			if err != nil {
+				if logf != nil {
+					logf("reaper error: %v", err)
+				}
+				continue
+			}
+			if n > 0 && logf != nil {
+				logf("reaper expired %d line item(s)", n)
+			}
+		}
+	}
+}

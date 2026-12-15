@@ -1,0 +1,794 @@
+package api_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"ticketbooking/internal/api"
+	"ticketbooking/internal/service"
+	"ticketbooking/internal/testsupport"
+)
+
+const (
+	eventID        = "10000000-0000-4000-8000-000000000001"
+	vipTierID      = "30000000-0000-4000-8000-000000000001"
+	frontRowTierID = "30000000-0000-4000-8000-000000000002"
+	gaTierID       = "30000000-0000-4000-8000-000000000003"
+	userAva        = "20000000-0000-4000-8000-000000000001"
+	userKenji      = "20000000-0000-4000-8000-000000000002"
+	userZanele     = "20000000-0000-4000-8000-000000000003"
+)
+
+var (
+	testDB *gorm.DB
+	ts     *httptest.Server
+	client *http.Client
+)
+
+func TestMain(m *testing.M) {
+	gin.SetMode(gin.TestMode)
+	var err error
+	testDB, err = testsupport.OpenTestDBName("ticket_test_api")
+	if err != nil {
+		log.Fatalf("open test db: %v (is the podman Postgres container running?)", err)
+	}
+	if err := testsupport.Reset(testDB); err != nil {
+		log.Fatalf("reset test db: %v", err)
+	}
+	svc := service.New(testDB)
+	ts = httptest.NewServer(api.NewRouter(svc))
+	client = &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        100,
+			MaxIdleConnsPerHost: 100,
+		},
+	}
+	code := m.Run()
+	ts.Close()
+	os.Exit(code)
+}
+
+type item struct {
+	TierID string `json:"tierId"`
+	Qty    int    `json:"qty"`
+}
+
+func bookingBody(event string, token string, items ...item) map[string]any {
+	body := map[string]any{
+		"eventId": event,
+		"items":   items,
+	}
+	if token != "" {
+		body["paymentToken"] = token
+	}
+	return body
+}
+
+func doRaw(method, path, userID, idemKey string, body any) (int, []byte, error) {
+	return doRawURL(ts.URL, method, path, userID, idemKey, body)
+}
+
+func doRawURL(baseURL, method, path, userID, idemKey string, body any) (int, []byte, error) {
+	var rdr io.Reader
+	switch b := body.(type) {
+	case nil:
+	case string:
+		rdr = bytes.NewReader([]byte(b))
+	case []byte:
+		rdr = bytes.NewReader(b)
+	default:
+		jb, err := json.Marshal(b)
+		if err != nil {
+			return 0, nil, err
+		}
+		rdr = bytes.NewReader(jb)
+	}
+	req, err := http.NewRequest(method, baseURL+path, rdr)
+	if err != nil {
+		return 0, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if userID != "" {
+		req.Header.Set("X-User-Id", userID)
+	}
+	if idemKey != "" {
+		req.Header.Set("Idempotency-Key", idemKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, data, nil
+}
+
+func do(t *testing.T, method, path, userID, idemKey string, body any) (int, []byte) {
+	t.Helper()
+	status, data, err := doRaw(method, path, userID, idemKey, body)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return status, data
+}
+
+func resetDB(t *testing.T) {
+	t.Helper()
+	if err := testsupport.Reset(testDB); err != nil {
+		t.Fatalf("reset db: %v", err)
+	}
+}
+
+func errCode(t *testing.T, body []byte) string {
+	t.Helper()
+	var env service.ErrorEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatalf("decode error envelope %q: %v", string(body), err)
+	}
+	return env.Error.Code
+}
+
+func scalarInt(t *testing.T, query string, args ...any) int64 {
+	t.Helper()
+	var n int64
+	if err := testDB.Raw(query, args...).Scan(&n).Error; err != nil {
+		t.Fatalf("scalar query %q: %v", query, err)
+	}
+	return n
+}
+
+func remaining(t *testing.T, tierID string) int {
+	t.Helper()
+	return int(scalarInt(t, `SELECT remaining FROM ticket_tiers WHERE id = ?`, tierID))
+}
+
+func assertInvariant(t *testing.T) {
+	t.Helper()
+	var violations int
+	if err := testDB.Raw(`SELECT count(*) FROM tier_invariant_violations`).Scan(&violations).Error; err != nil {
+		t.Fatalf("invariant query: %v", err)
+	}
+	if violations != 0 {
+		t.Fatalf("expected 0 tier invariant violations, got %d", violations)
+	}
+}
+
+func TestHealthAndCatalog(t *testing.T) {
+	resetDB(t)
+
+	status, body := do(t, http.MethodGet, "/healthz", "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("healthz status = %d body=%s", status, body)
+	}
+
+	status, body = do(t, http.MethodGet, "/api/events/"+eventID, "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("get event status = %d body=%s", status, body)
+	}
+	var ev service.EventView
+	if err := json.Unmarshal(body, &ev); err != nil {
+		t.Fatalf("decode event: %v", err)
+	}
+	if ev.Name != "Midnight Sky Tour — Live in Concert" || ev.Currency != "USD" {
+		t.Fatalf("unexpected event: %+v", ev)
+	}
+	if len(ev.Tiers) != 3 {
+		t.Fatalf("expected 3 tiers, got %d", len(ev.Tiers))
+	}
+	want := map[string]struct {
+		price     int
+		remaining int
+	}{
+		"VIP":       {10000, 50},
+		"FRONT_ROW": {5000, 100},
+		"GA":        {1000, 500},
+	}
+	for _, tier := range ev.Tiers {
+		w, ok := want[tier.Code]
+		if !ok {
+			t.Fatalf("unexpected tier code %q", tier.Code)
+		}
+		if tier.PriceCents != w.price || tier.Remaining != w.remaining {
+			t.Fatalf("tier %s = price %d remaining %d, want price %d remaining %d",
+				tier.Code, tier.PriceCents, tier.Remaining, w.price, w.remaining)
+		}
+	}
+
+	status, _ = do(t, http.MethodGet, "/api/events", "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list events status = %d", status)
+	}
+	status, _ = do(t, http.MethodGet, "/api/events/00000000-0000-4000-8000-000000009999", "", "", nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("unknown event status = %d, want 404", status)
+	}
+	status, _ = do(t, http.MethodGet, "/api/events/not-a-uuid", "", "", nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("malformed event id status = %d, want 404", status)
+	}
+
+	status, body = do(t, http.MethodGet, "/api/users", "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list users status = %d", status)
+	}
+	var users []service.UserView
+	if err := json.Unmarshal(body, &users); err != nil || len(users) != 3 {
+		t.Fatalf("expected 3 mock users, got %d err=%v", len(users), err)
+	}
+}
+
+func TestCreateBookingSuccessAndIdempotentReplay(t *testing.T) {
+	resetDB(t)
+
+	body := bookingBody(eventID, "", item{TierID: gaTierID, Qty: 2})
+	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "key-success-1", body)
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d body=%s", status, respBody)
+	}
+	var booking service.BookingResponse
+	if err := json.Unmarshal(respBody, &booking); err != nil {
+		t.Fatalf("decode booking: %v", err)
+	}
+	if booking.Status != "PAID" || booking.TotalCents != 2000 || booking.Currency != "USD" {
+		t.Fatalf("unexpected booking: %+v", booking)
+	}
+	if len(booking.Items) != 1 || booking.Items[0].Status != "CONFIRMED" ||
+		booking.Items[0].TierCode != "GA" || booking.Items[0].LineTotalCents != 2000 {
+		t.Fatalf("unexpected items: %+v", booking.Items)
+	}
+	if booking.Payment == nil || booking.Payment.Status != "SUCCEEDED" || booking.Payment.ProviderRef == nil {
+		t.Fatalf("unexpected payment: %+v", booking.Payment)
+	}
+	if got := remaining(t, gaTierID); got != 498 {
+		t.Fatalf("GA remaining = %d, want 498", got)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
+		t.Fatalf("orders = %d, want 1", n)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM payments`); n != 1 {
+		t.Fatalf("payments = %d, want 1", n)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM outbox_events WHERE event_type = 'order.paid'`); n != 1 {
+		t.Fatalf("order.paid outbox events = %d, want 1", n)
+	}
+	assertInvariant(t)
+
+	// Replay: same key + same payload -> same snapshot, no new order or charge.
+	status2, respBody2 := do(t, http.MethodPost, "/api/bookings", userAva, "key-success-1", body)
+	if status2 != http.StatusCreated {
+		t.Fatalf("replay status = %d body=%s", status2, respBody2)
+	}
+	var replay service.BookingResponse
+	if err := json.Unmarshal(respBody2, &replay); err != nil {
+		t.Fatalf("decode replay: %v", err)
+	}
+	if replay.ID != booking.ID {
+		t.Fatalf("replay booking id = %s, want %s", replay.ID, booking.ID)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
+		t.Fatalf("orders after replay = %d, want 1", n)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM payments`); n != 1 {
+		t.Fatalf("payments after replay = %d, want 1", n)
+	}
+	if got := remaining(t, gaTierID); got != 498 {
+		t.Fatalf("GA remaining after replay = %d, want 498", got)
+	}
+
+	// GET booking and list user bookings.
+	status, respBody = do(t, http.MethodGet, "/api/bookings/"+booking.ID, "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("get booking status = %d body=%s", status, respBody)
+	}
+	status, respBody = do(t, http.MethodGet, "/api/users/"+userAva+"/bookings", "", "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list user bookings status = %d body=%s", status, respBody)
+	}
+	var list []service.BookingResponse
+	if err := json.Unmarshal(respBody, &list); err != nil || len(list) != 1 || list[0].ID != booking.ID {
+		t.Fatalf("unexpected user bookings: len=%d err=%v", len(list), err)
+	}
+	status, _ = do(t, http.MethodGet, "/api/bookings/00000000-0000-4000-8000-000000009999", "", "", nil)
+	if status != http.StatusNotFound {
+		t.Fatalf("unknown booking status = %d, want 404", status)
+	}
+
+	// Same key with a different payload -> 422, nothing changes.
+	status, respBody = do(t, http.MethodPost, "/api/bookings", userAva, "key-success-1",
+		bookingBody(eventID, "", item{TierID: gaTierID, Qty: 3}))
+	if status != http.StatusUnprocessableEntity || errCode(t, respBody) != "IDEMPOTENCY_KEY_REUSED" {
+		t.Fatalf("reused key status = %d body=%s", status, respBody)
+	}
+	if n := scalarInt(t, `SELECT count(*) FROM orders`); n != 1 {
+		t.Fatalf("orders after reused key = %d, want 1", n)
+	}
+	if got := remaining(t, gaTierID); got != 498 {
+		t.Fatalf("GA remaining after reused key = %d, want 498", got)
+	}
+}
+
+func TestConcurrentIdempotentRequests(t *testing.T) {
+	resetDB(t)
+
+	body := bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1})
+	const n = 12
+	type result struct {
+		status int
+		body   []byte
+		err    error
+	}
+	results := make([]result, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			status, data, err := doRaw(http.MethodPost, "/api/bookings", userAva, "same-key-concurrent", body)
+			results[i] = result{status, data, err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	ids := map[string]struct{}{}
+	created := 0
+	for i, r := range results {
+		if r.err != nil {
+			t.Fatalf("request %d error: %v", i, r.err)
+		}
+		switch r.status {
+		case http.StatusCreated:
+			created++
+			var b service.BookingResponse
+			if err := json.Unmarshal(r.body, &b); err != nil {
+				t.Fatalf("request %d decode: %v body=%s", i, err, r.body)
+			}
+			ids[b.ID] = struct{}{}
+		case http.StatusConflict:
+			if errCode(t, r.body) != "IDEMPOTENCY_IN_PROGRESS" {
+				t.Fatalf("request %d unexpected 409 body=%s", i, r.body)
+			}
+		default:
+			t.Fatalf("request %d unexpected status %d body=%s", i, r.status, r.body)
+		}
+	}
+	if created == 0 {
+		t.Fatalf("expected at least one created response")
+	}
+	if len(ids) != 1 {
+		t.Fatalf("expected exactly one distinct booking id, got %d (%v)", len(ids), ids)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 1 {
+		t.Fatalf("orders = %d, want 1", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'SUCCEEDED'`); got != 1 {
+		t.Fatalf("succeeded payments = %d, want 1", got)
+	}
+	if got := remaining(t, gaTierID); got != 499 {
+		t.Fatalf("GA remaining = %d, want 499", got)
+	}
+	assertInvariant(t)
+}
+
+func TestNoOversellUnderConcurrency(t *testing.T) {
+	resetDB(t)
+	if err := testsupport.SetTierCapacity(testDB, "GA", 10); err != nil {
+		t.Fatalf("set capacity: %v", err)
+	}
+
+	const n = 40
+	users := make([]string, n)
+	for i := range users {
+		uid, err := testsupport.CreateUser(testDB, fmt.Sprintf("Load User %d", i+1))
+		if err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		users[i] = uid
+	}
+
+	body := bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1})
+	statuses := make([]int, n)
+	bodies := make([][]byte, n)
+	errs := make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			statuses[i], bodies[i], errs[i] = doRaw(http.MethodPost, "/api/bookings", users[i], fmt.Sprintf("race-key-%d", i), body)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	counts := map[int]int{}
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("request %d error: %v", i, errs[i])
+		}
+		counts[statuses[i]]++
+		if statuses[i] == http.StatusConflict && errCode(t, bodies[i]) != "SOLD_OUT" {
+			t.Fatalf("request %d conflict body=%s", i, bodies[i])
+		}
+	}
+	if counts[http.StatusCreated] != 10 {
+		t.Fatalf("created = %d, want exactly 10 (statuses=%v)", counts[http.StatusCreated], counts)
+	}
+	if counts[http.StatusConflict] != 30 {
+		t.Fatalf("conflicts = %d, want 30 (statuses=%v)", counts[http.StatusConflict], counts)
+	}
+	if counts[http.StatusInternalServerError] != 0 {
+		t.Fatalf("unexpected 500s: %d", counts[http.StatusInternalServerError])
+	}
+	if got := remaining(t, gaTierID); got != 0 {
+		t.Fatalf("GA remaining = %d, want 0", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PAID'`); got != 10 {
+		t.Fatalf("PAID orders = %d, want 10", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM order_items WHERE status = 'CONFIRMED'`); got != 10 {
+		t.Fatalf("CONFIRMED items = %d, want 10", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'SUCCEEDED'`); got != 10 {
+		t.Fatalf("SUCCEEDED payments = %d, want 10", got)
+	}
+	assertInvariant(t)
+}
+
+func TestNoOversellWithQuantityGreaterThanOne(t *testing.T) {
+	resetDB(t)
+	if err := testsupport.SetTierCapacity(testDB, "GA", 5); err != nil {
+		t.Fatalf("set capacity: %v", err)
+	}
+
+	const n = 6
+	users := make([]string, n)
+	for i := range users {
+		uid, err := testsupport.CreateUser(testDB, fmt.Sprintf("Qty User %d", i+1))
+		if err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		users[i] = uid
+	}
+
+	body := bookingBody(eventID, "", item{TierID: gaTierID, Qty: 2})
+	statuses := make([]int, n)
+	errs := make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			statuses[i], _, errs[i] = doRaw(http.MethodPost, "/api/bookings", users[i], fmt.Sprintf("qty-key-%d", i), body)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	created, conflicts := 0, 0
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("request %d error: %v", i, errs[i])
+		}
+		switch statuses[i] {
+		case http.StatusCreated:
+			created++
+		case http.StatusConflict:
+			conflicts++
+		default:
+			t.Fatalf("request %d status=%d, want 201 or 409", i, statuses[i])
+		}
+	}
+	if created != 2 || conflicts != 4 {
+		t.Fatalf("created=%d conflicts=%d, want 2 and 4", created, conflicts)
+	}
+	if got := remaining(t, gaTierID); got != 1 {
+		t.Fatalf("GA remaining = %d, want 1", got)
+	}
+	if got := scalarInt(t, `SELECT COALESCE(SUM(qty), 0) FROM order_items WHERE status = 'CONFIRMED'`); got != 4 {
+		t.Fatalf("confirmed qty = %d, want 4", got)
+	}
+	assertInvariant(t)
+}
+
+func TestMultiTierBookingAndAtomicRollback(t *testing.T) {
+	resetDB(t)
+	if err := testsupport.SetTierCapacity(testDB, "VIP", 3); err != nil {
+		t.Fatalf("set VIP capacity: %v", err)
+	}
+	if err := testsupport.SetTierCapacity(testDB, "GA", 2); err != nil {
+		t.Fatalf("set GA capacity: %v", err)
+	}
+
+	// Success: 2 VIP + 1 GA = 21000 cents.
+	body := bookingBody(eventID, "", item{TierID: vipTierID, Qty: 2}, item{TierID: gaTierID, Qty: 1})
+	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "multi-ok", body)
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d body=%s", status, respBody)
+	}
+	var booking service.BookingResponse
+	if err := json.Unmarshal(respBody, &booking); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if booking.TotalCents != 21000 || len(booking.Items) != 2 {
+		t.Fatalf("unexpected booking total=%d items=%d", booking.TotalCents, len(booking.Items))
+	}
+	for _, it := range booking.Items {
+		if it.Status != "CONFIRMED" {
+			t.Fatalf("item not confirmed: %+v", it)
+		}
+	}
+	if remaining(t, vipTierID) != 1 || remaining(t, gaTierID) != 1 {
+		t.Fatalf("remaining VIP=%d GA=%d, want 1 and 1", remaining(t, vipTierID), remaining(t, gaTierID))
+	}
+	assertInvariant(t)
+
+	// Partial failure: 1 VIP + 2 GA (only 1 GA left) -> 409, VIP decrement rolled back.
+	body2 := bookingBody(eventID, "", item{TierID: vipTierID, Qty: 1}, item{TierID: gaTierID, Qty: 2})
+	status, respBody = do(t, http.MethodPost, "/api/bookings", userKenji, "multi-fail", body2)
+	if status != http.StatusConflict || errCode(t, respBody) != "SOLD_OUT" {
+		t.Fatalf("status=%d body=%s", status, respBody)
+	}
+	if remaining(t, vipTierID) != 1 || remaining(t, gaTierID) != 1 {
+		t.Fatalf("after rollback remaining VIP=%d GA=%d, want 1 and 1", remaining(t, vipTierID), remaining(t, gaTierID))
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 1 {
+		t.Fatalf("orders = %d, want 1 (failed reservation must not create an order)", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM idempotency_keys WHERE user_id = ?`, userKenji); got != 0 {
+		t.Fatalf("idempotency rows for failed reservation = %d, want 0", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments`); got != 1 {
+		t.Fatalf("payments = %d, want 1", got)
+	}
+	assertInvariant(t)
+}
+
+func TestPaymentFailureReleasesInventoryAndReplays(t *testing.T) {
+	resetDB(t)
+	if err := testsupport.SetTierCapacity(testDB, "GA", 5); err != nil {
+		t.Fatalf("set capacity: %v", err)
+	}
+
+	body := bookingBody(eventID, "fail", item{TierID: gaTierID, Qty: 2})
+	status, respBody := do(t, http.MethodPost, "/api/bookings", userAva, "pay-fail-1", body)
+	if status != http.StatusPaymentRequired || errCode(t, respBody) != "PAYMENT_FAILED" {
+		t.Fatalf("status=%d body=%s", status, respBody)
+	}
+	if got := remaining(t, gaTierID); got != 5 {
+		t.Fatalf("GA remaining = %d, want 5 (release restores inventory)", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM orders WHERE status = 'PAYMENT_FAILED'`); got != 1 {
+		t.Fatalf("failed orders = %d, want 1", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM order_items WHERE status = 'RELEASED'`); got != 1 {
+		t.Fatalf("released items = %d, want 1", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM payments WHERE status = 'FAILED' AND failure_reason IS NOT NULL`); got != 1 {
+		t.Fatalf("failed payments = %d, want 1", got)
+	}
+	assertInvariant(t)
+
+	// Replaying the failed key returns the same 402 snapshot, no new order, no restore twice.
+	status, respBody2 := do(t, http.MethodPost, "/api/bookings", userAva, "pay-fail-1", body)
+	if status != http.StatusPaymentRequired || errCode(t, respBody2) != "PAYMENT_FAILED" {
+		t.Fatalf("replay status=%d body=%s", status, respBody2)
+	}
+	if got := remaining(t, gaTierID); got != 5 {
+		t.Fatalf("GA remaining after replay = %d, want 5", got)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 1 {
+		t.Fatalf("orders after replay = %d, want 1", got)
+	}
+
+	// Retrying with a fresh key succeeds and consumes inventory normally.
+	status, respBody = do(t, http.MethodPost, "/api/bookings", userAva, "pay-ok-2",
+		bookingBody(eventID, "", item{TierID: gaTierID, Qty: 2}))
+	if status != http.StatusCreated {
+		t.Fatalf("retry status=%d body=%s", status, respBody)
+	}
+	if got := remaining(t, gaTierID); got != 3 {
+		t.Fatalf("GA remaining = %d, want 3", got)
+	}
+	assertInvariant(t)
+}
+
+func TestValidationErrors(t *testing.T) {
+	resetDB(t)
+
+	cases := []struct {
+		name     string
+		path     string
+		userID   string
+		idemKey  string
+		body     any
+		wantCode int
+		wantErr  string
+	}{
+		{"missing user", "/api/bookings", "", "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 400, "USER_REQUIRED"},
+		{"malformed user", "/api/bookings", "nope", "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 400, "INVALID_USER_ID"},
+		{"unknown user", "/api/bookings", "00000000-0000-4000-8000-000000009999", "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 404, "USER_NOT_FOUND"},
+		{"missing idempotency key", "/api/bookings", userAva, "", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 400, "IDEMPOTENCY_KEY_REQUIRED"},
+		{"idempotency key too long", "/api/bookings", userAva, strings.Repeat("k", 129), bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 400, "INVALID_IDEMPOTENCY_KEY"},
+		{"invalid json", "/api/bookings", userAva, "v-1", "{not json", 400, "INVALID_REQUEST"},
+		{"empty items", "/api/bookings", userAva, "v-1", bookingBody(eventID, ""), 400, "INVALID_REQUEST"},
+		{"zero qty", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 0}), 400, "INVALID_REQUEST"},
+		{"negative qty", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: -2}), 400, "INVALID_REQUEST"},
+		{"duplicate tier", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}, item{TierID: gaTierID, Qty: 2}), 400, "INVALID_REQUEST"},
+		{"qty above max per order", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 7}), 400, "QUANTITY_LIMIT_EXCEEDED"},
+		{"missing tier id", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: "", Qty: 1}), 400, "INVALID_REQUEST"},
+		{"malformed tier id", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: "not-a-uuid", Qty: 1}), 400, "INVALID_REQUEST"},
+		{"too many items", "/api/bookings", userAva, "v-1", tooManyItemsBody(), 400, "INVALID_REQUEST"},
+		{"unknown tier", "/api/bookings", userAva, "v-1", bookingBody(eventID, "", item{TierID: "00000000-0000-4000-8000-000000009999", Qty: 1}), 400, "INVALID_TIER"},
+		{"unknown event", "/api/bookings", userAva, "v-1", bookingBody("00000000-0000-4000-8000-000000009999", "", item{TierID: gaTierID, Qty: 1}), 404, "EVENT_NOT_FOUND"},
+		{"malformed event", "/api/bookings", userAva, "v-1", bookingBody("not-a-uuid", "", item{TierID: gaTierID, Qty: 1}), 400, "INVALID_REQUEST"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := do(t, http.MethodPost, tc.path, tc.userID, tc.idemKey, tc.body)
+			if status != tc.wantCode {
+				t.Fatalf("status = %d, want %d body=%s", status, tc.wantCode, body)
+			}
+			if got := errCode(t, body); got != tc.wantErr {
+				t.Fatalf("error code = %q, want %q (body=%s)", got, tc.wantErr, body)
+			}
+		})
+	}
+
+	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 0 {
+		t.Fatalf("orders created by rejected requests = %d, want 0", got)
+	}
+	if got := remaining(t, gaTierID); got != 500 {
+		t.Fatalf("GA remaining = %d, want 500", got)
+	}
+
+	status, body := do(t, http.MethodGet, "/api/users/00000000-0000-4000-8000-000000009999/bookings", "", "", nil)
+	if status != 404 || errCode(t, body) != "USER_NOT_FOUND" {
+		t.Fatalf("unknown user bookings status=%d body=%s", status, body)
+	}
+	status, body = do(t, http.MethodGet, "/api/users/not-a-uuid/bookings", "", "", nil)
+	if status != 404 || errCode(t, body) != "USER_NOT_FOUND" {
+		t.Fatalf("malformed user bookings status=%d body=%s", status, body)
+	}
+}
+
+func tooManyItemsBody() map[string]any {
+	items := make([]item, 21)
+	for i := range items {
+		items[i] = item{TierID: fmt.Sprintf("30000000-0000-4000-8000-%012d", i+100), Qty: 1}
+	}
+	return bookingBody(eventID, "", items...)
+}
+
+// With an unreachable database every handler maps errors to its 5xx envelope
+// and healthz reports 503. Covers writeInternal and the handler error branches.
+func TestErrorPathsWithClosedDatabase(t *testing.T) {
+	db, err := testsupport.OpenTestDBName("ticket_test_api")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("sql db: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	broken := httptest.NewServer(api.NewRouter(service.New(db)))
+	defer broken.Close()
+
+	var logBuf bytes.Buffer
+	oldLogOut := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(oldLogOut)
+
+	cases := []struct {
+		name       string
+		method     string
+		path       string
+		userID     string
+		idemKey    string
+		body       any
+		wantStatus int
+		wantCode   string
+	}{
+		{"healthz db down", http.MethodGet, "/healthz", "", "", nil, 503, "DATABASE_UNAVAILABLE"},
+		{"list events error", http.MethodGet, "/api/events", "", "", nil, 500, "INTERNAL_ERROR"},
+		{"get event error", http.MethodGet, "/api/events/" + eventID, "", "", nil, 500, "INTERNAL_ERROR"},
+		{"list users error", http.MethodGet, "/api/users", "", "", nil, 500, "INTERNAL_ERROR"},
+		{"get booking error", http.MethodGet, "/api/bookings/00000000-0000-4000-8000-000000000123", "", "", nil, 500, "INTERNAL_ERROR"},
+		{"list user bookings error", http.MethodGet, "/api/users/" + userAva + "/bookings", "", "", nil, 500, "INTERNAL_ERROR"},
+		{"create booking error", http.MethodPost, "/api/bookings", userAva, "broken-key", bookingBody(eventID, "", item{TierID: gaTierID, Qty: 1}), 500, "INTERNAL_ERROR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body, err := doRawURL(broken.URL, tc.method, tc.path, tc.userID, tc.idemKey, tc.body)
+			if err != nil {
+				t.Fatalf("request: %v", err)
+			}
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d body=%s", status, tc.wantStatus, body)
+			}
+			if got := errCode(t, body); got != tc.wantCode {
+				t.Fatalf("error code = %q, want %q (body=%s)", got, tc.wantCode, body)
+			}
+		})
+	}
+
+	if !strings.Contains(logBuf.String(), "healthz: database unavailable") {
+		t.Fatalf("expected healthz DB error to be logged server-side, got log output: %q", logBuf.String())
+	}
+}
+
+func TestCORSPreflight(t *testing.T) {
+	req, err := http.NewRequest(http.MethodOptions, ts.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("options request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204", resp.StatusCode)
+	}
+	if resp.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("Allow-Origin = %q, want *", resp.Header.Get("Access-Control-Allow-Origin"))
+	}
+	if !strings.Contains(resp.Header.Get("Access-Control-Allow-Headers"), "Idempotency-Key") {
+		t.Fatalf("Allow-Headers = %q, missing Idempotency-Key", resp.Header.Get("Access-Control-Allow-Headers"))
+	}
+	if resp.Header.Get("Access-Control-Allow-Methods") == "" {
+		t.Fatalf("Allow-Methods header missing")
+	}
+}
+
+func TestNewRouterOutsideTestMode(t *testing.T) {
+	oldMode := gin.Mode()
+	oldWriter := gin.DefaultWriter
+	gin.DefaultWriter = io.Discard
+	gin.SetMode(gin.DebugMode)
+	defer func() {
+		gin.SetMode(oldMode)
+		gin.DefaultWriter = oldWriter
+	}()
+	if r := api.NewRouter(service.New(testDB)); r == nil {
+		t.Fatalf("NewRouter returned nil")
+	}
+}
+
+// Ensure the test binary does not accidentally talk to the dev database.
+func TestSuiteUsesTestDatabase(t *testing.T) {
+	var dbName string
+	if err := testDB.WithContext(context.Background()).Raw(`SELECT current_database()`).Scan(&dbName).Error; err != nil {
+		t.Fatalf("current_database: %v", err)
+	}
+	if dbName != "ticket_test_api" {
+		t.Fatalf("tests are running against %q, expected ticket_test_api", dbName)
+	}
+}

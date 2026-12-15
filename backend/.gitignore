@@ -1,0 +1,10 @@
+# build output
+bin/
+coverage.out
+*.test
+
+# OS
+.DS_Store
+
+# local env
+.env
