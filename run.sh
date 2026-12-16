@@ -153,6 +153,18 @@ ensure_images() {
   if [ "$1" = "1" ] || ! podman image exists "$WEB_IMG"; then build_web; fi
 }
 
+# Remove containers one at a time, dependents first: podman refuses to delete
+# a container that another one depends on, and compose.yaml records exactly
+# those dependencies (web → api → seed/reaper → db).
+remove_containers() {
+  local c
+  for c in "$@"; do
+    if ! podman rm -f "$c" >/dev/null 2>&1; then
+      warn "could not remove container $c"
+    fi
+  done
+}
+
 # ---------------------------------------------------------------- services
 ensure_network() {
   podman network exists "$NET" || podman network create "$NET" >/dev/null
@@ -291,7 +303,7 @@ cmd_up() {
   # one; the database container and its volume are left alone until ensure_db.
   # The seed container is one-shot but is also cleaned up when it was created
   # by compose.yaml instead.
-  podman rm -f "$API_C" "$REAPER_C" "$WEB_C" "${STACK}-seed" >/dev/null 2>&1 || true
+  remove_containers "$WEB_C" "$API_C" "$REAPER_C" "${STACK}-seed"
 
   resolve_ports
   ensure_network
@@ -324,7 +336,7 @@ cmd_up() {
 cmd_down() {
   need_podman
   step "stopping stack containers"
-  podman rm -f "$API_C" "$REAPER_C" "$WEB_C" "${STACK}-seed" "$DB_C" >/dev/null 2>&1 || true
+  remove_containers "$WEB_C" "$API_C" "$REAPER_C" "${STACK}-seed" "$DB_C"
   podman network rm "$NET" >/dev/null 2>&1 || true
   ok "stopped — database volume '$VOLUME' kept ('./run.sh reset' wipes it)"
 }
