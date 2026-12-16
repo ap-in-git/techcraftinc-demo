@@ -1,0 +1,137 @@
+# compose.yaml — the same stack ./run.sh runs, expressed for compose tooling.
+#
+#   podman compose up --build      # needs a provider: podman-compose or docker-compose
+#   docker compose up --build      # works as-is with Docker
+#
+# First-time build alternative: ./run.sh build  (produces the same image names).
+#
+# Ports are overridable via .env or the environment:
+#   WEB_PORT=5173   UI + /api proxy
+#   API_PORT=8080   API directly (set it if 8080 is busy on the host)
+# Postgres is intentionally not published on the host; exec into it instead:
+#   podman exec -it techcraft-db psql -U ticket -d ticket_booking
+name: techcraft
+
+services:
+  # ------------------------------------------------------------- database
+  db:
+    image: ${PG_IMAGE:-docker.io/library/postgres:16-alpine}
+    container_name: techcraft-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${PG_USER:-ticket}
+      POSTGRES_PASSWORD: ${PG_PASS:-ticket_secret}
+      POSTGRES_DB: ${PG_DB:-ticket_booking}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    labels:
+      techcraft.stack: techcraft
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-ticket} -d ${PG_DB:-ticket_booking}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ------------------------------------------------- one-shot idempotent seed
+  seed:
+    image: techcraft-api:local
+    container_name: techcraft-seed
+    restart: "no"
+    command: ["/app/seed"]
+    environment:
+      DATABASE_URL: postgres://${PG_USER:-ticket}:${PG_PASS:-ticket_secret}@db:5432/${PG_DB:-ticket_booking}?sslmode=disable
+      LOG_FORMAT: console
+      LOG_FILE: "-"
+    labels:
+      techcraft.stack: techcraft
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # ------------------------------------------------------------- backend API
+  api:
+    image: techcraft-api:local
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: techcraft-api
+    # on-failure also covers providers that ignore depends_on conditions:
+    # the API retries until Postgres is reachable (it migrates on startup).
+    restart: on-failure
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://${PG_USER:-ticket}:${PG_PASS:-ticket_secret}@db:5432/${PG_DB:-ticket_booking}?sslmode=disable
+      APP_ENV: production
+      LOG_FORMAT: console
+      LOG_FILE: "-"
+    ports:
+      - "${API_PORT:-8080}:8080"
+    labels:
+      techcraft.stack: techcraft
+    depends_on:
+      db:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
+  # ------------------------------------------- hold-expiry worker (separate)
+  reaper:
+    image: techcraft-api:local
+    container_name: techcraft-reaper
+    restart: on-failure
+    command: ["/app/reaper"]
+    environment:
+      DATABASE_URL: postgres://${PG_USER:-ticket}:${PG_PASS:-ticket_secret}@db:5432/${PG_DB:-ticket_booking}?sslmode=disable
+      REAPER_INTERVAL: ${REAPER_INTERVAL:-5s}
+      LOG_FORMAT: console
+      LOG_FILE: "-"
+    labels:
+      techcraft.stack: techcraft
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q reaper /proc/1/comm || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  # ------------------------------------------- web UI + /api reverse proxy
+  web:
+    image: techcraft-web:local
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+    container_name: techcraft-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-5173}:80"
+    labels:
+      techcraft.stack: techcraft
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+
+networks:
+  default:
+    # Same network ./run.sh creates, so both tools share one stack.
+    name: techcraft-net
+
+volumes:
+  pgdata:
+    # Same volume ./run.sh uses — data survives switching between the two.
+    name: techcraft-pgdata

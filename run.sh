@@ -76,6 +76,12 @@ with plain podman. No docker-compose / podman-compose needed.
   ./run.sh psql      open a psql shell in the database container
   ./run.sh build     rebuild the images
 
+Alternative: compose.yaml describes the same stack (same container names,
+network, volume and labels), so either tool manages it:
+
+  podman compose up --build     # needs a provider: podman-compose or docker-compose
+  docker compose up --build
+
 Tunables (env vars): WEB_PORT (default 5173), API_PORT (8080), PG_PORT
 (unset = Postgres not published on the host), STACK (container name prefix),
 PG_IMAGE.
@@ -283,7 +289,9 @@ cmd_up() {
 
   # Recreate the app containers first so their ports are free before we pick
   # one; the database container and its volume are left alone until ensure_db.
-  podman rm -f "$API_C" "$REAPER_C" "$WEB_C" >/dev/null 2>&1 || true
+  # The seed container is one-shot but is also cleaned up when it was created
+  # by compose.yaml instead.
+  podman rm -f "$API_C" "$REAPER_C" "$WEB_C" "${STACK}-seed" >/dev/null 2>&1 || true
 
   resolve_ports
   ensure_network
@@ -316,7 +324,7 @@ cmd_up() {
 cmd_down() {
   need_podman
   step "stopping stack containers"
-  podman rm -f "$API_C" "$REAPER_C" "$WEB_C" "$DB_C" >/dev/null 2>&1 || true
+  podman rm -f "$API_C" "$REAPER_C" "$WEB_C" "${STACK}-seed" "$DB_C" >/dev/null 2>&1 || true
   podman network rm "$NET" >/dev/null 2>&1 || true
   ok "stopped — database volume '$VOLUME' kept ('./run.sh reset' wipes it)"
 }
