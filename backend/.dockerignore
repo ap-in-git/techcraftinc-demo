@@ -1,0 +1,6 @@
+bin/
+logs/
+*.test
+coverage.out
+.env
+.DS_Store
