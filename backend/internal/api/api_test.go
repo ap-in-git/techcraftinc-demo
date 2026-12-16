@@ -1268,3 +1268,45 @@ func TestSuiteUsesTestDatabase(t *testing.T) {
 		t.Fatalf("tests are running against %q, expected ticket_test_api", dbName)
 	}
 }
+
+// Required headers are validated before JSON decoding, and oversized JSON
+// bodies are rejected with 413 instead of being read unbounded.
+func TestRequestHardeningAndValidationOrder(t *testing.T) {
+	resetDB(t)
+
+	status, body, err := doRaw(http.MethodPost, "/api/bookings", "", "k-hardening", "{not json")
+	if err != nil {
+		t.Fatalf("missing user request: %v", err)
+	}
+	if status != http.StatusBadRequest || errCode(t, body) != "USER_REQUIRED" {
+		t.Fatalf("missing user + bad json: status=%d body=%s", status, body)
+	}
+
+	status, body, err = doRaw(http.MethodPost, "/api/bookings", userAva, "", "{not json")
+	if err != nil {
+		t.Fatalf("missing idem request: %v", err)
+	}
+	if status != http.StatusBadRequest || errCode(t, body) != "IDEMPOTENCY_KEY_REQUIRED" {
+		t.Fatalf("missing idem + bad json: status=%d body=%s", status, body)
+	}
+
+	status, body, err = doRaw(http.MethodPost, "/api/bookings/"+uuid.NewString()+"/payment", "", "", "{not json")
+	if err != nil {
+		t.Fatalf("payment missing user request: %v", err)
+	}
+	if status != http.StatusBadRequest || errCode(t, body) != "USER_REQUIRED" {
+		t.Fatalf("payment missing user + bad json: status=%d body=%s", status, body)
+	}
+
+	oversized := `{"eventId":"` + eventID + `","items":[],"padding":"` + strings.Repeat("a", 70*1024) + `"}`
+	status, body, err = doRaw(http.MethodPost, "/api/bookings", userAva, "k-oversized", oversized)
+	if err != nil {
+		t.Fatalf("oversized request: %v", err)
+	}
+	if status != http.StatusRequestEntityTooLarge || errCode(t, body) != "REQUEST_TOO_LARGE" {
+		t.Fatalf("oversized body: status=%d body=%s", status, body)
+	}
+	if got := scalarInt(t, `SELECT count(*) FROM orders`); got != 0 {
+		t.Fatalf("orders created by rejected requests = %d, want 0", got)
+	}
+}

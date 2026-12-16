@@ -11,7 +11,8 @@ type Config struct {
 	Port           string
 	DatabaseURL    string
 	ReaperInterval time.Duration
-	RunReaper      bool
+	OutboxInterval time.Duration
+	RunOutbox      bool
 	Env            string
 	LogLevel       string
 	LogFormat      string
@@ -38,10 +39,17 @@ func Load() Config {
 		}
 	}
 
-	runReaper := true
-	if raw := os.Getenv("RUN_REAPER"); raw != "" {
+	outboxInterval := 5 * time.Second
+	if raw := os.Getenv("OUTBOX_INTERVAL"); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			outboxInterval = d
+		}
+	}
+
+	runOutbox := true
+	if raw := os.Getenv("RUN_OUTBOX"); raw != "" {
 		if b, err := strconv.ParseBool(raw); err == nil {
-			runReaper = b
+			runOutbox = b
 		}
 	}
 
@@ -70,7 +78,8 @@ func Load() Config {
 		Port:           getenv("PORT", "8080"),
 		DatabaseURL:    getenv("DATABASE_URL", "postgres://ticket:ticket_secret@localhost:5433/ticket_booking?sslmode=disable"),
 		ReaperInterval: reaperInterval,
-		RunReaper:      runReaper,
+		OutboxInterval: outboxInterval,
+		RunOutbox:      runOutbox,
 		Env:            env,
 		LogLevel:       getenv("LOG_LEVEL", "info"),
 		LogFormat:      logFormat,

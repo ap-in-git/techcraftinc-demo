@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"ticketbooking/internal/database"
@@ -48,5 +49,31 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	}
 	if err := database.Migrate(db); err != nil {
 		t.Fatalf("second migrate: %v", err)
+	}
+}
+
+// Concurrent Migrate calls (simulating multiple API pods starting at once) are
+// serialized by the migration advisory lock and must all succeed.
+func TestMigrateConcurrentIsSafe(t *testing.T) {
+	db, err := database.Connect("postgres://ticket:ticket_secret@localhost:5433/ticket_test_db?sslmode=disable")
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	const workers = 4
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- database.Migrate(db)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Migrate: %v", err)
+		}
 	}
 }

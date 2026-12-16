@@ -194,7 +194,7 @@ func (s *Service) checkUserAndIdempotency(ctx context.Context, userID, key, reqH
 		        ik.request_hash, ik.status, ik.response_status,
 		        COALESCE(ik.response_body::text, '')
 		 FROM (SELECT 1) singleton
-		 LEFT JOIN idempotency_keys ik ON ik.user_id = ? AND ik.key = ?`,
+		 LEFT JOIN idempotency_keys ik ON ik.user_id = ? AND ik.key = ? AND ik.expires_at > now()`,
 		userID, userID, key,
 	).Row()
 	if err := row.Scan(&userExists, &reqHashNS, &statusNS, &respStatusNS, &respBodyNS); err != nil {
@@ -256,8 +256,18 @@ func (s *Service) reserve(ctx context.Context, userID, key, reqHash string, in *
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ins := tx.Exec(
-			`INSERT INTO idempotency_keys (user_id, key, request_hash, status) VALUES (?, ?, ?, 'IN_PROGRESS')
-			 ON CONFLICT (user_id, key) DO NOTHING`,
+			`INSERT INTO idempotency_keys (user_id, key, request_hash, status, expires_at)
+			 VALUES (?, ?, ?, 'IN_PROGRESS', now() + interval '24 hours')
+			 ON CONFLICT (user_id, key) DO UPDATE
+			 SET request_hash = EXCLUDED.request_hash,
+			     status = 'IN_PROGRESS',
+			     order_id = NULL,
+			     response_status = NULL,
+			     response_body = NULL,
+			     created_at = now(),
+			     updated_at = now(),
+			     expires_at = now() + interval '24 hours'
+			 WHERE idempotency_keys.expires_at <= now()`,
 			userID, key, reqHash,
 		)
 		if ins.Error != nil {
@@ -579,7 +589,12 @@ func (s *Service) buildReservationQuote(ctx context.Context, db *gorm.DB, userID
 // Payment step
 // ============================================================================
 
-var errHoldExpiredBeforePayment = errors.New("hold expired before payment")
+var (
+	errHoldExpiredBeforePayment = errors.New("hold expired before payment")
+	// errPaymentClaimLost means the payment row is no longer PROCESSING —
+	// another path (typically the hold reaper) already resolved this booking.
+	errPaymentClaimLost = errors.New("payment claim lost")
+)
 
 // PayBooking attempts payment for a reserved booking
 // (POST /api/bookings/:id/payment). It is idempotent by booking state:
@@ -654,9 +669,43 @@ func (s *Service) PayBooking(ctx context.Context, userID, bookingID string, in P
 	// Charge outside the transaction (simulated; idempotent providerRef).
 	charge := s.pay.Charge(ctx, order.ID, order.TotalCents, in.PaymentToken)
 	if !charge.Success {
-		return s.failPayment(ctx, order, charge)
+		status, body, err := s.failPayment(ctx, order, charge)
+		if errors.Is(err, errPaymentClaimLost) {
+			return s.resolveLostPaymentClaim(ctx, order.ID)
+		}
+		return status, body, err
 	}
-	return s.confirmPayment(ctx, order, charge)
+	status, body, err := s.confirmPayment(ctx, order, charge)
+	if errors.Is(err, errPaymentClaimLost) {
+		return s.resolveLostPaymentClaim(ctx, order.ID)
+	}
+	return status, body, err
+}
+
+// resolveLostPaymentClaim returns the current booking outcome after a payment
+// handler discovers that another path (e.g. the hold reaper) already resolved
+// the booking while the simulated charge was in flight.
+func (s *Service) resolveLostPaymentClaim(ctx context.Context, bookingID string) (int, []byte, error) {
+	var status string
+	if err := s.db.WithContext(ctx).Raw(`SELECT status FROM orders WHERE id = ?`, bookingID).Scan(&status).Error; err != nil {
+		return 0, nil, fmt.Errorf("load booking status: %w", err)
+	}
+	switch status {
+	case "PAID":
+		return s.bookingOutcome(ctx, bookingID, http.StatusOK)
+	case "PAYMENT_FAILED":
+		o := errOutcome(402, "PAYMENT_FAILED", "Payment was declined (simulated).")
+		return o.status, o.body, nil
+	case "EXPIRED":
+		o := errOutcome(410, "HOLD_EXPIRED", "Your reservation expired before payment was completed.")
+		return o.status, o.body, nil
+	case "CANCELLED":
+		o := errOutcome(409, "BOOKING_NOT_PAYABLE", "Booking can no longer be paid.")
+		return o.status, o.body, nil
+	default:
+		// Another payment attempt may still be finishing; poll for its outcome.
+		return s.waitForPaymentResolution(ctx, bookingID)
+	}
 }
 
 // claimPayment atomically moves the order's single payment row from PENDING to
@@ -674,8 +723,15 @@ func (s *Service) claimPayment(ctx context.Context, bookingID string) (bool, err
 		}
 
 		upd := tx.Exec(
-			`UPDATE payments SET status = 'PROCESSING', updated_at = now()
-			 WHERE order_id = ? AND status = 'PENDING'`, bookingID)
+			`UPDATE payments
+			 SET status = 'PROCESSING',
+			     processing_lease_until = now() + interval '2 minutes',
+			     updated_at = now()
+			 WHERE order_id = ?
+			   AND (status = 'PENDING'
+			        OR (status = 'PROCESSING'
+			            AND (processing_lease_until IS NULL OR processing_lease_until <= now())))`,
+			bookingID)
 		if upd.Error != nil {
 			return upd.Error
 		}
@@ -778,15 +834,34 @@ func (s *Service) expireUnpaidBooking(ctx context.Context, order models.Order) (
 		if err := s.releaseHeldItems(tx, order.ID); err != nil {
 			return err
 		}
-		if err := tx.Exec(
+		orderUpd := tx.Exec(
 			`UPDATE orders SET status = 'EXPIRED', updated_at = now() WHERE id = ? AND status = 'PENDING_PAYMENT'`,
-			order.ID).Error; err != nil {
-			return err
+			order.ID)
+		if orderUpd.Error != nil {
+			return orderUpd.Error
 		}
 		if err := tx.Exec(
-			`UPDATE payments SET status = 'VOIDED', updated_at = now()
+			`UPDATE payments SET status = 'VOIDED', processing_lease_until = NULL, updated_at = now()
 			 WHERE order_id = ? AND status = 'PENDING'`, order.ID).Error; err != nil {
 			return err
+		}
+		refundUpd := tx.Exec(
+			`UPDATE payments SET status = 'REFUNDED', processing_lease_until = NULL, updated_at = now()
+			 WHERE order_id = ? AND status = 'PROCESSING'`, order.ID)
+		if refundUpd.Error != nil {
+			return refundUpd.Error
+		}
+		if orderUpd.RowsAffected == 0 {
+			// Another path (reaper/competing request) already expired the order
+			// and wrote its event; don't duplicate the outbox row.
+			return nil
+		}
+		if refundUpd.RowsAffected == 1 {
+			if err := insertOutbox(tx, "payment", order.ID, "payment.refunded", map[string]any{
+				"orderId": order.ID, "reason": "hold_expired_before_payment",
+			}); err != nil {
+				return err
+			}
 		}
 		return insertOutbox(tx, "order", order.ID, "order.expired", map[string]any{
 			"orderId": order.ID, "reason": "hold_expired_before_payment",
@@ -818,29 +893,38 @@ func (s *Service) failPayment(ctx context.Context, order models.Order, charge Ch
 		if err := s.releaseHeldItems(tx, order.ID); err != nil {
 			return err
 		}
-		if err := tx.Exec(
+		orderUpd := tx.Exec(
 			`UPDATE orders SET status = 'PAYMENT_FAILED', updated_at = now() WHERE id = ? AND status = 'PENDING_PAYMENT'`,
-			order.ID).Error; err != nil {
-			return err
+			order.ID)
+		if orderUpd.Error != nil {
+			return orderUpd.Error
+		}
+		if orderUpd.RowsAffected != 1 {
+			return errPaymentClaimLost
 		}
 		reason := charge.FailureReason
 		if reason == "" {
 			reason = "Payment declined"
 		}
 		upd := tx.Exec(
-			`UPDATE payments SET status = 'FAILED', provider_ref = ?, failure_reason = ?, updated_at = now()
+			`UPDATE payments SET status = 'FAILED', provider_ref = ?, failure_reason = ?, processing_lease_until = NULL, updated_at = now()
 			 WHERE order_id = ? AND status = 'PROCESSING'`,
 			charge.ProviderRef, reason, order.ID)
 		if upd.Error != nil {
 			return upd.Error
 		}
 		if upd.RowsAffected != 1 {
-			return fmt.Errorf("payment claim lost while failing payment (rows=%d)", upd.RowsAffected)
+			return errPaymentClaimLost
 		}
 		return insertOutbox(tx, "order", order.ID, "order.payment_failed", map[string]any{
 			"orderId": order.ID, "reason": reason,
 		})
 	})
+	if errors.Is(err, errPaymentClaimLost) {
+		// Roll back cleanly; the caller resolves the booking's current state
+		// (e.g. the reaper already expired and refunded it).
+		return 0, nil, err
+	}
 	if err != nil {
 		s.logFor(ctx).Error("release after payment failure failed",
 			zap.String("order_id", order.ID),
@@ -886,19 +970,23 @@ func (s *Service) confirmPayment(ctx context.Context, order models.Order, charge
 			return errHoldExpired
 		}
 
-		if err := tx.Exec(
+		orderUpd := tx.Exec(
 			`UPDATE orders SET status = 'PAID', paid_at = now(), updated_at = now()
-			 WHERE id = ? AND status = 'PENDING_PAYMENT'`, order.ID).Error; err != nil {
-			return err
+			 WHERE id = ? AND status = 'PENDING_PAYMENT'`, order.ID)
+		if orderUpd.Error != nil {
+			return orderUpd.Error
+		}
+		if orderUpd.RowsAffected != 1 {
+			return errPaymentClaimLost
 		}
 		payUpd := tx.Exec(
-			`UPDATE payments SET status = 'SUCCEEDED', provider_ref = ?, failure_reason = NULL, updated_at = now()
+			`UPDATE payments SET status = 'SUCCEEDED', provider_ref = ?, failure_reason = NULL, processing_lease_until = NULL, updated_at = now()
 			 WHERE order_id = ? AND status = 'PROCESSING'`, charge.ProviderRef, order.ID)
 		if payUpd.Error != nil {
 			return payUpd.Error
 		}
 		if payUpd.RowsAffected != 1 {
-			return fmt.Errorf("payment claim lost while confirming (rows=%d)", payUpd.RowsAffected)
+			return errPaymentClaimLost
 		}
 		if err := insertOutbox(tx, "order", order.ID, "order.paid", map[string]any{
 			"orderId": order.ID, "totalCents": order.TotalCents, "providerRef": charge.ProviderRef,
@@ -925,6 +1013,9 @@ func (s *Service) confirmPayment(ctx context.Context, order models.Order, charge
 			zap.String("provider_ref", charge.ProviderRef),
 		)
 		return s.compensateExpiredPayment(ctx, order, charge)
+	}
+	if errors.Is(err, errPaymentClaimLost) {
+		return 0, nil, err
 	}
 	if err != nil {
 		s.logFor(ctx).Error("confirm payment failed",
@@ -954,24 +1045,33 @@ func (s *Service) compensateExpiredPayment(ctx context.Context, order models.Ord
 		if err := s.releaseHeldItems(tx, order.ID); err != nil {
 			return err
 		}
-		if err := tx.Exec(
+		orderUpd := tx.Exec(
 			`UPDATE orders SET status = 'EXPIRED', updated_at = now() WHERE id = ? AND status = 'PENDING_PAYMENT'`,
-			order.ID).Error; err != nil {
-			return err
+			order.ID)
+		if orderUpd.Error != nil {
+			return orderUpd.Error
 		}
-		if err := tx.Exec(
-			`UPDATE payments SET status = 'REFUNDED', provider_ref = ?, failure_reason = NULL, updated_at = now()
-			 WHERE order_id = ? AND status = 'PROCESSING'`, charge.ProviderRef, order.ID).Error; err != nil {
-			return err
+		payUpd := tx.Exec(
+			`UPDATE payments SET status = 'REFUNDED', provider_ref = ?, failure_reason = NULL, processing_lease_until = NULL, updated_at = now()
+			 WHERE order_id = ? AND status = 'PROCESSING'`, charge.ProviderRef, order.ID)
+		if payUpd.Error != nil {
+			return payUpd.Error
 		}
-		if err := insertOutbox(tx, "payment", order.ID, "payment.refunded", map[string]any{
-			"orderId": order.ID, "providerRef": charge.ProviderRef, "reason": "hold_expired",
-		}); err != nil {
-			return err
+		// Emit each event only for the transition this transaction won, so a
+		// concurrent reaper expiry does not produce duplicate outbox rows.
+		if payUpd.RowsAffected == 1 {
+			if err := insertOutbox(tx, "payment", order.ID, "payment.refunded", map[string]any{
+				"orderId": order.ID, "providerRef": charge.ProviderRef, "reason": "hold_expired",
+			}); err != nil {
+				return err
+			}
 		}
-		return insertOutbox(tx, "order", order.ID, "order.expired", map[string]any{
-			"orderId": order.ID,
-		})
+		if orderUpd.RowsAffected == 1 {
+			return insertOutbox(tx, "order", order.ID, "order.expired", map[string]any{
+				"orderId": order.ID,
+			})
+		}
+		return nil
 	})
 	if err != nil {
 		s.logFor(ctx).Error("compensation after hold expiry failed",
@@ -1179,55 +1279,118 @@ func loadBooking(db *gorm.DB, orderID string) (*BookingResponse, error) {
 		}
 		return nil, err
 	}
-	var items []BookingItemResponse
+	out, err := loadBookingsForOrders(db, []models.Order{o})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, ErrNotFound
+	}
+	return &out[0], nil
+}
+
+// loadBookingsForOrders builds BookingResponses for orders in input order with
+// three batched queries (items and payments) instead of per-order N+1 queries.
+func loadBookingsForOrders(db *gorm.DB, orders []models.Order) ([]BookingResponse, error) {
+	out := make([]BookingResponse, 0, len(orders))
+	if len(orders) == 0 {
+		return out, nil
+	}
+	orderIDs := make([]string, len(orders))
+	for i := range orders {
+		orderIDs[i] = orders[i].ID
+	}
+
+	type bookingItemRow struct {
+		OrderID        string     `gorm:"column:order_id"`
+		TierID         string     `gorm:"column:tier_id"`
+		TierCode       string     `gorm:"column:tier_code"`
+		TierName       string     `gorm:"column:tier_name"`
+		Qty            int        `gorm:"column:qty"`
+		UnitPriceCents int        `gorm:"column:unit_price_cents"`
+		LineTotalCents int        `gorm:"column:line_total_cents"`
+		Status         string     `gorm:"column:status"`
+		ExpiresAt      *time.Time `gorm:"column:expires_at"`
+	}
+	var itemRows []bookingItemRow
 	if err := db.Raw(
-		`SELECT oi.tier_id, t.code AS tier_code, t.name AS tier_name,
+		`SELECT oi.order_id, oi.tier_id, t.code AS tier_code, t.name AS tier_name,
 		        oi.qty, oi.unit_price_cents, oi.line_total_cents, oi.status, oi.expires_at
 		 FROM order_items oi
 		 JOIN ticket_tiers t ON t.id = oi.tier_id
-		 WHERE oi.order_id = ?
-		 ORDER BY t.sort_order, oi.tier_id`, orderID,
-	).Scan(&items).Error; err != nil {
+		 WHERE oi.order_id IN ?
+		 ORDER BY oi.order_id, t.sort_order, oi.tier_id`, orderIDs,
+	).Scan(&itemRows).Error; err != nil {
 		return nil, err
 	}
-	for i := range items {
-		if items[i].ExpiresAt != nil {
-			utc := items[i].ExpiresAt.UTC()
-			items[i].ExpiresAt = &utc
+	itemsByOrder := make(map[string][]BookingItemResponse, len(orders))
+	for _, row := range itemRows {
+		item := BookingItemResponse{
+			TierID:         row.TierID,
+			TierCode:       row.TierCode,
+			TierName:       row.TierName,
+			Qty:            row.Qty,
+			UnitPriceCents: row.UnitPriceCents,
+			LineTotalCents: row.LineTotalCents,
+			Status:         row.Status,
+			ExpiresAt:      row.ExpiresAt,
 		}
+		if item.ExpiresAt != nil {
+			utc := item.ExpiresAt.UTC()
+			item.ExpiresAt = &utc
+		}
+		itemsByOrder[row.OrderID] = append(itemsByOrder[row.OrderID], item)
 	}
-	var paidAt *time.Time
-	if o.PaidAt != nil {
-		utc := o.PaidAt.UTC()
-		paidAt = &utc
+
+	type paymentRow struct {
+		OrderID       string  `gorm:"column:order_id"`
+		Status        string  `gorm:"column:status"`
+		Provider      string  `gorm:"column:provider"`
+		ProviderRef   *string `gorm:"column:provider_ref"`
+		FailureReason *string `gorm:"column:failure_reason"`
 	}
-	resp := &BookingResponse{
-		ID:         o.ID,
-		UserID:     o.UserID,
-		EventID:    o.EventID,
-		Status:     o.Status,
-		TotalCents: o.TotalCents,
-		Currency:   o.Currency,
-		ExpiresAt:  o.ExpiresAt.UTC(),
-		PaidAt:     paidAt,
-		CreatedAt:  o.CreatedAt.UTC(),
-		Items:      items,
+	var paymentRows []paymentRow
+	if err := db.Raw(
+		`SELECT order_id, status, provider, provider_ref, failure_reason
+		 FROM payments WHERE order_id IN ?`, orderIDs,
+	).Scan(&paymentRows).Error; err != nil {
+		return nil, err
 	}
-	if o.Status == "PENDING_PAYMENT" {
-		resp.PaymentURL = "/api/bookings/" + o.ID + "/payment"
-	}
-	var p models.Payment
-	if err := db.Where("order_id = ?", o.ID).First(&p).Error; err == nil {
-		resp.Payment = &PaymentResponse{
+	paymentsByOrder := make(map[string]*PaymentResponse, len(paymentRows))
+	for _, p := range paymentRows {
+		paymentsByOrder[p.OrderID] = &PaymentResponse{
 			Status:        p.Status,
 			Provider:      p.Provider,
 			ProviderRef:   p.ProviderRef,
 			FailureReason: p.FailureReason,
 		}
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
 	}
-	return resp, nil
+
+	for _, o := range orders {
+		var paidAt *time.Time
+		if o.PaidAt != nil {
+			utc := o.PaidAt.UTC()
+			paidAt = &utc
+		}
+		resp := BookingResponse{
+			ID:         o.ID,
+			UserID:     o.UserID,
+			EventID:    o.EventID,
+			Status:     o.Status,
+			TotalCents: o.TotalCents,
+			Currency:   o.Currency,
+			ExpiresAt:  o.ExpiresAt.UTC(),
+			PaidAt:     paidAt,
+			CreatedAt:  o.CreatedAt.UTC(),
+			Items:      itemsByOrder[o.ID],
+			Payment:    paymentsByOrder[o.ID],
+		}
+		if o.Status == "PENDING_PAYMENT" {
+			resp.PaymentURL = "/api/bookings/" + o.ID + "/payment"
+		}
+		out = append(out, resp)
+	}
+	return out, nil
 }
 
 // GetBooking returns a confirmed/current view of a booking.
@@ -1251,19 +1414,22 @@ func (s *Service) ListUserBookings(ctx context.Context, userID string) ([]Bookin
 	if count == 0 {
 		return nil, ErrNotFound
 	}
-	var ids []string
-	if err := db.Raw(`SELECT id FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 100`, userID).Scan(&ids).Error; err != nil {
+	var orders []models.Order
+	if err := db.Where("user_id = ?", userID).Order("created_at DESC").Limit(100).Find(&orders).Error; err != nil {
 		return nil, err
 	}
-	out := make([]BookingResponse, 0, len(ids))
-	for _, id := range ids {
-		b, err := loadBooking(db, id)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *b)
+	return loadBookingsForOrders(db, orders)
+}
+
+// PurgeExpiredIdempotencyKeys removes idempotency rows past their TTL. Expired
+// keys are already ignored by lookups (and replaced on reuse); this bounds
+// table growth for keys that are never reused.
+func (s *Service) PurgeExpiredIdempotencyKeys(ctx context.Context) (int64, error) {
+	res := s.db.WithContext(ctx).Exec(`DELETE FROM idempotency_keys WHERE expires_at <= now()`)
+	if res.Error != nil {
+		return 0, fmt.Errorf("purge expired idempotency keys: %w", res.Error)
 	}
-	return out, nil
+	return res.RowsAffected, nil
 }
 
 // Ping checks database connectivity for /healthz.

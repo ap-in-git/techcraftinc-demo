@@ -72,8 +72,26 @@ func ConnectWithPool(databaseURL string, maxOpen, maxIdle int, loggers ...*zap.L
 	return db, nil
 }
 
+// migrationAdvisoryLockKey is a fixed PostgreSQL advisory lock key used to
+// serialize schema migrations when multiple API instances start concurrently.
+const migrationAdvisoryLockKey int64 = 0x7465636863726166 // "techcraf"
+
 // Migrate applies embedded SQL migrations once each, tracked in schema_migrations.
+// It holds a session-level PostgreSQL advisory lock on a dedicated connection so
+// concurrent API instances starting against the same database do not race.
 func Migrate(db *gorm.DB) error {
+	return db.Connection(func(conn *gorm.DB) error {
+		if err := conn.Exec(`SELECT pg_advisory_lock(?)`, migrationAdvisoryLockKey).Error; err != nil {
+			return fmt.Errorf("acquire migration lock: %w", err)
+		}
+		defer func() {
+			_ = conn.Exec(`SELECT pg_advisory_unlock(?)`, migrationAdvisoryLockKey).Error
+		}()
+		return migrateLocked(conn)
+	})
+}
+
+func migrateLocked(db *gorm.DB) error {
 	if err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 		version text PRIMARY KEY,
 		applied_at timestamptz NOT NULL DEFAULT now()

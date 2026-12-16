@@ -125,17 +125,37 @@ type TierView struct {
 }
 
 type EventView struct {
-	ID        string     `json:"id"`
-	Slug      string     `json:"slug"`
-	Name      string     `json:"name"`
-	Venue     string     `json:"venue"`
-	StartsAt  time.Time  `json:"startsAt"`
-	Timezone  string     `json:"timezone"`
-	Currency  string     `json:"currency"`
-	Capacity  int        `json:"capacity"`
-	Remaining int        `json:"remaining"`
-	SoldOut   bool       `json:"soldOut"`
-	Tiers     []TierView `json:"tiers"`
+	ID               string     `json:"id"`
+	Slug             string     `json:"slug"`
+	Name             string     `json:"name"`
+	Artist           string     `json:"artist"`
+	ArtistImage      string     `json:"artistImage"`
+	Image            string     `json:"image"`
+	ImageAlt         string     `json:"imageAlt"`
+	Category         string     `json:"category"`
+	Tagline          string     `json:"tagline"`
+	ShortDescription string     `json:"shortDescription"`
+	Description      []string   `json:"description"`
+	Venue            string     `json:"venue"`
+	VenueCity        string     `json:"venueCity"`
+	VenueCountry     string     `json:"venueCountry"`
+	VenueCountryCode string     `json:"venueCountryCode"`
+	VenueAddress     string     `json:"venueAddress"`
+	VenueCapacity    *int       `json:"venueCapacity,omitempty"`
+	DoorsOpen        *time.Time `json:"doorsOpen,omitempty"`
+	StartsAt         time.Time  `json:"startsAt"`
+	Timezone         string     `json:"timezone"`
+	RuntimeMinutes   *int       `json:"runtimeMinutes,omitempty"`
+	AgeRecommendation string    `json:"ageRecommendation"`
+	Highlights       []string   `json:"highlights"`
+	Featured         bool       `json:"featured"`
+	FeaturedLine1    string     `json:"featuredLine1,omitempty"`
+	FeaturedLine2    string     `json:"featuredLine2,omitempty"`
+	Currency         string     `json:"currency"`
+	Capacity         int        `json:"capacity"`
+	Remaining        int        `json:"remaining"`
+	SoldOut          bool       `json:"soldOut"`
+	Tiers            []TierView `json:"tiers"`
 }
 
 // UserView is the mock-user picker model.

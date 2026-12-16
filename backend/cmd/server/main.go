@@ -43,6 +43,8 @@ func main() {
 		zap.String("log_file", cfg.LogFile),
 		zap.Int("db_max_open_conns", cfg.DBMaxOpenConns),
 		zap.Int("db_max_idle_conns", cfg.DBMaxIdleConns),
+		zap.Bool("run_outbox", cfg.RunOutbox),
+		zap.Duration("outbox_interval", cfg.OutboxInterval),
 	)
 
 	db, err := database.ConnectWithPool(cfg.DatabaseURL, cfg.DBMaxOpenConns, cfg.DBMaxIdleConns, lg)
@@ -58,8 +60,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if cfg.RunReaper {
-		go svc.RunReaper(ctx, cfg.ReaperInterval)
+	if cfg.RunOutbox {
+		go svc.RunOutbox(ctx, cfg.OutboxInterval)
 	}
 
 	if cfg.Env == "production" {
@@ -71,6 +73,9 @@ func main() {
 		Addr:              ":" + cfg.Port,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 1)

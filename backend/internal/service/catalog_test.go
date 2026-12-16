@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -143,5 +144,53 @@ func TestListEventsWithNoTiers(t *testing.T) {
 	}
 	if events[0].Tiers == nil || len(events[0].Tiers) != 0 {
 		t.Fatalf("expected empty non-nil tiers slice, got %#v", events[0].Tiers)
+	}
+}
+
+// ListUserBookings must batch items and payments instead of issuing per-order
+// queries: user existence + orders + items + payments = 4 SELECTs.
+func TestListUserBookingsBatchesQueries(t *testing.T) {
+	resetSvcDB(t)
+
+	svc := New(svcDB)
+	created := make(map[string]struct{}, 5)
+	for i := 0; i < 5; i++ {
+		input := CreateBookingInput{EventID: svcEventID, Items: []ItemInput{{TierID: svcGAID, Qty: 1}}}
+		status, body, err := svc.CreateBooking(context.Background(), svcUserAva, "list-batch-"+string(rune('a'+i)), input)
+		if err != nil || status != 201 {
+			t.Fatalf("reserve %d: status=%d err=%v body=%s", i, status, err, body)
+		}
+		var resp BookingResponse
+		if err := json.Unmarshal(body, &resp); err != nil {
+			t.Fatalf("decode reservation %d: %v", i, err)
+		}
+		created[resp.ID] = struct{}{}
+	}
+
+	cl := &countingLogger{Interface: logger.Default.LogMode(logger.Silent)}
+	batched := New(svcDB.Session(&gorm.Session{Logger: cl}))
+	bookings, err := batched.ListUserBookings(context.Background(), svcUserAva)
+	if err != nil {
+		t.Fatalf("ListUserBookings: %v", err)
+	}
+	if len(bookings) != 5 {
+		t.Fatalf("bookings = %d, want 5", len(bookings))
+	}
+	if cl.selects != 4 {
+		t.Fatalf("ListUserBookings issued %d SELECT queries, want 4 (user + orders + items + payments)", cl.selects)
+	}
+	for _, b := range bookings {
+		if _, ok := created[b.ID]; !ok {
+			t.Fatalf("unexpected booking id %s", b.ID)
+		}
+		if len(b.Items) != 1 || b.Items[0].Qty != 1 {
+			t.Fatalf("booking %s items = %+v, want 1 GA item", b.ID, b.Items)
+		}
+		if b.Payment == nil || b.Payment.Status != "PENDING" {
+			t.Fatalf("booking %s payment = %+v, want PENDING", b.ID, b.Payment)
+		}
+		if b.PaymentURL != "/api/bookings/"+b.ID+"/payment" {
+			t.Fatalf("booking %s paymentUrl = %q", b.ID, b.PaymentURL)
+		}
 	}
 }

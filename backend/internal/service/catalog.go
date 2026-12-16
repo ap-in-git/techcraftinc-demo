@@ -10,13 +10,17 @@ import (
 )
 
 // GetEvent returns an event with its tiers and live availability.
+// eventID may be a UUID or a slug.
 func (s *Service) GetEvent(ctx context.Context, eventID string) (*EventView, error) {
-	if !isUUID(eventID) {
-		return nil, ErrNotFound
-	}
 	db := s.db.WithContext(ctx)
 	var ev models.Event
-	if err := db.Where("id = ?", eventID).First(&ev).Error; err != nil {
+	var err error
+	if isUUID(eventID) {
+		err = db.Where("id = ?", eventID).First(&ev).Error
+	} else {
+		err = db.Where("slug = ?", eventID).First(&ev).Error
+	}
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
 		}
@@ -94,15 +98,43 @@ func (s *Service) eventView(db *gorm.DB, ev models.Event) (*EventView, error) {
 }
 
 func buildEventView(ev models.Event, tiers []models.TicketTier, remainingByTier map[string]int) EventView {
+	desc := []string(ev.Description)
+	if desc == nil {
+		desc = []string{}
+	}
+	hi := []string(ev.Highlights)
+	if hi == nil {
+		hi = []string{}
+	}
 	view := EventView{
-		ID:       ev.ID,
-		Slug:     ev.Slug,
-		Name:     ev.Name,
-		Venue:    ev.Venue,
-		StartsAt: ev.StartsAt.UTC(),
-		Timezone: ev.Timezone,
-		Currency: ev.Currency,
-		Tiers:    make([]TierView, 0, len(tiers)),
+		ID:               ev.ID,
+		Slug:             ev.Slug,
+		Name:             ev.Name,
+		Artist:           ev.Artist,
+		ArtistImage:      ev.ArtistImage,
+		Image:            ev.Image,
+		ImageAlt:         ev.ImageAlt,
+		Category:         ev.Category,
+		Tagline:          ev.Tagline,
+		ShortDescription: ev.ShortDescription,
+		Description:      desc,
+		Venue:            ev.Venue,
+		VenueCity:        ev.VenueCity,
+		VenueCountry:     ev.VenueCountry,
+		VenueCountryCode: ev.VenueCountryCode,
+		VenueAddress:     ev.VenueAddress,
+		VenueCapacity:    ev.VenueCapacity,
+		DoorsOpen:        ev.DoorsOpen,
+		StartsAt:         ev.StartsAt.UTC(),
+		Timezone:         ev.Timezone,
+		RuntimeMinutes:   ev.RuntimeMinutes,
+		AgeRecommendation: ev.AgeRecommendation,
+		Highlights:       hi,
+		Featured:         ev.Featured,
+		FeaturedLine1:    ev.FeaturedLine1,
+		FeaturedLine2:    ev.FeaturedLine2,
+		Currency:         ev.Currency,
+		Tiers:            make([]TierView, 0, len(tiers)),
 	}
 	for _, t := range tiers {
 		remaining := remainingByTier[t.ID]

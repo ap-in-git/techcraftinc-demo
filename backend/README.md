@@ -16,10 +16,11 @@ Backend for the concert ticket booking take-home. PostgreSQL runs in a local **p
 cd backend
 ./scripts/db-up.sh          # starts podman container + creates test DBs
 go run ./cmd/seed           # seeds the demo event, tiers and mock users (Go, not SQL)
-go run ./cmd/server         # migrates then starts API on :8080 (+ hold reaper)
+go run ./cmd/server         # migrates then starts API on :8080
+go run ./cmd/reaper         # standalone hold-expiry worker (separate terminal/process)
 ```
 
-Or with the Makefile: `make db-up && make seed && make run`.
+Or with the Makefile: `make db-up && make seed && make run` and `make reaper`.
 
 Seed is a standalone command (`cmd/seed`, GORM-backed in `internal/seed`), not a SQL
 file and not run by the server:
@@ -35,8 +36,9 @@ go run ./cmd/seed -reset    # destructive: TRUNCATE all tables then reseed (loca
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
 | `DATABASE_URL` | `postgres://ticket:ticket_secret@localhost:5433/ticket_booking?sslmode=disable` | Postgres DSN |
-| `RUN_REAPER` | `true` | Run the background hold-expiry worker |
-| `REAPER_INTERVAL` | `5s` | Reaper tick interval |
+| `REAPER_INTERVAL` | `5s` | Reaper tick interval (used by `cmd/reaper`) |
+| `RUN_OUTBOX` | `true` | Run the background outbox dispatcher |
+| `OUTBOX_INTERVAL` | `5s` | Outbox worker tick interval |
 | `APP_ENV` | `development` | Set `production` for JSON default log format + Gin release mode |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `LOG_FORMAT` | `console` (`json` in production) | `console` or `json` |
@@ -46,129 +48,96 @@ go run ./cmd/seed -reset    # destructive: TRUNCATE all tables then reseed (loca
 
 ## API
 
-Base URL: `http://localhost:8080`
+See [API.md](./API.md) for the full route list, request/response details, status codes and booking flow.
 
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/healthz` | DB ping (`200` / `503`) |
-| GET | `/api/events` | All events with global tiers and event-level capacity/remaining |
-| GET | `/api/events/:id` | One event with tiers and availability |
-| GET | `/api/users` | Mock users for the picker |
-| GET | `/api/users/:id/bookings` | Bookings for a mock user |
-| GET | `/api/bookings/:id` | Booking with items + payment (current state) |
-| POST | `/api/bookings` | **Reserve** tickets → `201 PENDING_PAYMENT` + `paymentUrl` (no charge) |
-| POST | `/api/bookings/:id/payment` | **Pay** a reservation (`paymentToken` optional) → `200 PAID` / `402` / `410` |
+## Scaling, availability and performance (design intent)
 
-### Step 1 — reserve: `POST /api/bookings`
+Targets: **~1,000,000 DAU**, **~50,000 concurrent users** at peak, **booking p95 < 500ms**, and **99.99% availability** (~52 minutes downtime per year). The correctness core in this repo is implemented and tested on a single API + single Postgres node; the items below describe how the same design scales out. Nothing here is a substitute for the transactional guarantees already in code.
 
-Headers:
+### What the current design already does for scale
 
-- `X-User-Id: <mock user uuid>` — required
-- `Idempotency-Key: <client-generated string ≤ 128 chars>` — required; same key + same payload replays the stored `201 PENDING_PAYMENT` snapshot; same key + different payload → `422`
-- `Content-Type: application/json`
+- **Stateless API tier:** `cmd/server` keeps no session state; any API instance can serve any request. Identity is just the `X-User-Id` header, so multiple instances can sit behind a load balancer with no sticky sessions.
+- **Bucketed inventory instead of one hot counter:** each event × tier has 4 `inventory_buckets` rows (`inventory_buckets` is the source of truth; `booking_allocations` records exactly which buckets each order item consumed). A reservation atomically decrements a bucket with `UPDATE ... WHERE remaining >= qty`, trying a random start bucket first to spread lock contention, then splitting across buckets in canonical `bucket_no` order if needed. `CHECK (remaining >= 0)` and the invariant views catch drift.
+- **Short, lock-minimal transactions:** reserve inserts order/payment/items and allocates buckets in one short transaction; payment is charged outside the transaction and confirmed with a conditional update while the hold is unexpired; stale payment processing is bounded by a 2-minute lease and can be reclaimed.
+- **Read-only sold-out fast path:** most requests during a sell-out wave are rejected with two plain `SELECT`s before opening a transaction or writing/rolling back rows.
+- **Idempotency:** `(user_id, key)` primary key, request-hash check (`422` on payload mismatch), stored `201` replay snapshot, 24-hour TTL enforced on lookup/reuse, expired-row purge in the reaper.
+- **Workers separate from the request path:** the hold reaper is its own `cmd/reaper` process (`FOR UPDATE SKIP LOCKED`, conditional transitions, allocation restore exactly once); the outbox dispatcher uses `FOR UPDATE SKIP LOCKED`; multiple replicas of either worker are safe because each transition is conditional and row-locked.
+- **Configurable DB pool** (`DB_MAX_OPEN_CONNS` / `DB_MAX_IDLE_CONNS`), HTTP read/write/idle timeouts, 64 KiB request body limit, and serialized migrations via PostgreSQL advisory lock (`pg_advisory_lock`).
+- **Invariant checks:** `event_invariant_violations` verifies bucket capacity/remaining against active items and allocations; tests assert it after every scenario.
 
-Body:
+### Read path and global users
 
-```json
-{
-  "eventId": "10000000-0000-4000-8000-000000000001",
-  "items": [
-    { "tierId": "30000000-0000-4000-8000-000000000001", "qty": 2 },
-    { "tierId": "30000000-0000-4000-8000-000000000003", "qty": 3 }
-  ]
-}
+- Serve the React/TS static assets from a **CDN/edge**.
+- Catalog and availability are read-heavy and cacheable: put a short-TTL cache (in-process and/or Redis) in front of `GET /api/events*`, with TTL around 1–5s and invalidation on reserve/expiry if tighter freshness is wanted. Also serve catalog reads from **Postgres read replicas**.
+- Cached `remaining` counts are advisory UI data only; the transactional bucket update is authoritative. A few seconds of staleness is acceptable if the UI reveals sold-out/held states on submit.
+- **Global latency:** store all money as integer cents (USD) and timestamps as `timestamptz`/UTC; render event time in the user's timezone on the client. A global audience means RTT to a single primary can consume much of the 500ms budget: terminate TLS at the edge, serve reads regionally (CDN/replicas), and keep write transactions to a small number of indexed round trips. If true multi-region writes are required later, partition ownership by event/region or route writes to a home region with an explicit consistency story.
+- **Global on-sale spike:** traffic arrives from all timezones at once. Protect the write path with a **virtual waiting room / admission control** (see below) rather than letting 50k users all hit Postgres simultaneously.
+
+### Write path and hot rows
+
+- The 4-bucket split is the local scale shell; at higher write rates increase buckets per event × tier (for example 32–128) so concurrent reservations serialize on different rows. The allocator already chooses a random start bucket and preserves canonical lock ordering for cross-bucket splits.
+- If a single tier still becomes a hot key, options are: a queue that batches/serializes decrements per event × tier, larger bucket counts, or sharded counters reconciled by the invariant view. Keep the same rule: the booking transaction (not a cache or queue estimate) is the source of truth.
+- Use **PgBouncer** (transaction pooling) in front of Postgres and size each API pod's pool to the DB connection budget so many pods do not exhaust `max_connections`.
+- Keep transactions short and indexed: lookups are by primary key or indexed `(user_id, created_at)`, `order_id`, `(event_id, tier_id)` paths; never hold a transaction open across payment provider calls. This repo already charges outside the transaction and uses `SKIP LOCKED` workers.
+- Partition/archive high-volume tables (`orders`, `order_items`, `outbox_events`, `idempotency_keys`) by time or event when row counts grow; retain the 24h idempotency TTL purge and outbox retention cleanup.
+- **Backpressure:** per-user/IP rate limits at the edge, bounded request bodies/timeouts (already enforced in-process), bounded retries with jitter, and circuit breakers around the payment provider.
+
+### Payments at scale
+
+- The local `SimulatedPayment` is synchronous and idempotent (`sim_<orderId>`). In production, use provider-hosted payment intents/tokens with an idempotency key derived from the order/payment claim, never charge inside a DB transaction, and accept/verify signed provider webhooks for the final state.
+- Reconciliation jobs should resolve any stale `PROCESSING` payments or `REFUNDED` compensation paths using the outbox and provider state. The lease + conditional-transition design here is the same shape a real provider integration needs; keep provider calls idempotent per payment/order.
+
+### Workers and asynchronous work
+
+- Run the hold reaper as a dedicated deployment (`cmd/reaper`, already separate) with replicas; it is safe concurrently because it claims expired `HELD` rows with `FOR UPDATE SKIP LOCKED` and only restores allocations on the winning conditional transition.
+- Run the outbox dispatcher as its own worker deployment when multiple API replicas exist; it is already concurrency-safe via `SKIP LOCKED`, marks `processed_at`/`attempts`, and purges old processed rows. In production, replace the logged delivery with a broker/webhook publisher, add retries/backoff and a dead-letter path using `attempts`/`last_error`.
+- Keep migrations in a one-shot release step (or rely on the advisory lock for startup races) using backward-compatible **expand/contract** migrations so old and new API versions can run simultaneously during rolling deploys.
+
+### Admission control, waiting rooms and SLOs
+
+- **50k concurrent users cannot all transact at once.** Put a virtual waiting room in front of the write API: issue paced admission tokens based on measured Postgres/API capacity, show queue position/ETA, and let admitted users complete reserve/pay at a predictable p95. Keep the queue state outside the booking DB or in a lightweight shared store.
+- Define SLOs and alert on them: HTTP success/error rate (separate `409 SOLD_OUT`, `402 PAYMENT_FAILED`, `410 HOLD_EXPIRED`, `5xx`), reserve/pay p50/p95/p99, DB pool saturation, lock wait/deadlock counts, replication lag, reaper lag (expired holds unprocessed age), outbox lag, idempotency conflicts, and availability. Measure p95 at a stated request mix and admitted-vs-queued latency.
+- Structured request logs with `X-Request-Id` (already emitted) plus metrics/traces make a single booking traceable end-to-end across API pods and workers.
+
+### 99.99% availability (~52 minutes downtime/year)
+
+Four nines is mostly an operational property, not a code property:
+
+- **No single point of failure:** multiple stateless API pods spread across availability zones behind a load balancer with health checks (`/healthz` checks DB connectivity), managed Postgres with a synchronous standby and automated failover, and redundant workers.
+- **Multi-AZ before multi-region:** the primary remains the single write master; a standby handles failover and read replicas serve catalog/read traffic. Active-active multi-region writes are deferred until event-partitioned ownership or conflict handling is designed.
+- **Deployments:** rolling/blue-green deploys with readiness/liveness gates, backward-compatible migrations, graceful shutdown (`cmd/server` already drains HTTP on SIGTERM), and the reaper/outbox as independently scalable processes.
+- **Graceful degradation:** if booking writes are unavailable, serve cached read-only catalog/availability and a clear "try again" state instead of a blank failure; if the payment provider is slow or down, fail fast with a retry path and idempotent retries rather than double-charging. The UI already handles lost races (`409`), declines (`402`), and expired holds (`410`).
+- **Durability and recovery:** automated backups + point-in-time recovery, tested restore runbooks/failover drills, idempotency keys and outbox rows so retries/replays after failover are safe, and invariant/reconciliation jobs to detect drift (`event_invariant_violations`, outbox lag, stale `PROCESSING` payments).
+- **Operations:** error budgets, dashboards, paging/alerts, runbooks, incident/postmortem process, and capacity planning/load tests in a production-like environment. Local single-node performance numbers are not a claim of 99.99% availability.
+
+### Production topology sketch
+
+```text
+Client (React/TS)
+  |
+  v
+CDN / edge cache (static assets + short-TTL catalog reads)
+  |
+  v
+Load balancer (admission control / waiting room for on-sale waves)
+  |
+  +--> stateless API pods (cmd/server, N replicas, bounded DB pools)
+  |        |
+  |        v
+  |    PgBouncer --> Postgres primary (writes + booking transaction)
+  |                       |-- synchronous standby (automated failover)
+  |                       +-- read replicas (catalog / read queries)
+  |
+  +--> worker pods: cmd/reaper (hold expiry + idempotency purge)
+  |                  outbox dispatcher (SKIP LOCKED)
+  |                  reconciliation jobs
+  |
+  +--> payment provider (simulated locally; real provider with idempotent intents + webhooks in production)
 ```
 
-Response `201 Created`: a `BookingResponse` with `status: "PENDING_PAYMENT"`, items `HELD`, `payment.status: "PENDING"`, `expiresAt` 10 minutes ahead, and
-`paymentUrl: "/api/bookings/<id>/payment"` — the client redirects/posts there next.
+### Deliberately not implemented locally
 
-Seeded IDs:
-
-- Event: `10000000-0000-4000-8000-000000000001` (total capacity 650 = sum of tiers)
-- VIP (`30000000-…-0001`, $100, 50 available), Front Row (`…-0002`, $50, 100 available), GA (`…-0003`, $10, 500 available)
-- Users: Ava Chen `20000000-…-0001`, Kenji Sato `…-0002`, Zanele Dlamini `…-0003`
-
-```bash
-curl -i -X POST http://localhost:8080/api/bookings \
-  -H 'Content-Type: application/json' \
-  -H 'X-User-Id: 20000000-0000-4000-8000-000000000001' \
-  -H 'Idempotency-Key: demo-'$(date +%s) \
-  -d '{
-    "eventId": "10000000-0000-4000-8000-000000000001",
-    "items": [
-      { "tierId": "30000000-0000-4000-8000-000000000001", "qty": 2 },
-      { "tierId": "30000000-0000-4000-8000-000000000003", "qty": 3 }
-    ]
-  }'
-```
-
-### Step 2 — pay: `POST /api/bookings/:id/payment`
-
-Headers: `X-User-Id` (must own the booking), `Content-Type: application/json` (optional body).
-Body: `{"paymentToken": "sim_ok"}` (optional; any value succeeds; `"fail"`, `"declined"` or `"failure"` simulates a decline → `402`).
-
-```bash
-curl -i -X POST http://localhost:8080/api/bookings/<booking-id>/payment \
-  -H 'Content-Type: application/json' \
-  -H 'X-User-Id: 20000000-0000-4000-8000-000000000001' \
-  -d '{}'
-```
-
-Idempotent by booking state: paying an already-`PAID` booking returns `200` with the same booking (no second charge); a `PAYMENT_FAILED` booking returns `402`; an `EXPIRED` booking returns `410`; concurrent payment attempts for one booking are serialized and losers poll for the winner's outcome (or `409 PAYMENT_IN_PROGRESS` after 1.5s).
-
-### Status codes
-
-| Status | Code | Meaning |
-|---|---|---|
-| `200` | — | Payment succeeded (`PAID`, items `CONFIRMED`, payment `SUCCEEDED`) or booking already paid |
-| `201` | — | Reservation held (`PENDING_PAYMENT`, items `HELD`, payment `PENDING`, `paymentUrl`) |
-| `400` | `INVALID_REQUEST`, `QUANTITY_LIMIT_EXCEEDED`, `INVALID_TIER`, `USER_REQUIRED`, `INVALID_USER_ID`, `IDEMPOTENCY_KEY_REQUIRED`, `INVALID_IDEMPOTENCY_KEY` | Validation errors |
-| `402` | `PAYMENT_FAILED` | Simulated decline; hold released, inventory restored; replay on a failed booking |
-| `403` | `FORBIDDEN` | Payment attempted by a different user than the booking owner |
-| `404` | `EVENT_NOT_FOUND`, `USER_NOT_FOUND`, `BOOKING_NOT_FOUND` | Missing records |
-| `409` | `SOLD_OUT`, `IDEMPOTENCY_IN_PROGRESS`, `PAYMENT_IN_PROGRESS`, `BOOKING_NOT_PAYABLE` | Lost race, concurrent duplicate/payment still running, non-payable state |
-| `410` | `HOLD_EXPIRED` | Hold expired before/while paying; no charge, or charge refunded |
-| `422` | `IDEMPOTENCY_KEY_REUSED` | Same creation key, different payload |
-
-Errors are always shaped as `{"error":{"code":"…","message":"…"}}`.
-
-## Booking flow (concurrency-safe, two-step)
-
-### Reserve — `POST /api/bookings`
-
-1. **Fast path — idempotency + read-only availability precheck** (`CreateBooking`): one query checks both user existence and any existing `idempotency_keys` row; a stored snapshot is replayed immediately (even after sell-out) and a hash mismatch returns `422`. For a new key, a single read-only query loads event/tiers, per-order limits and `SUM(inventory_buckets.remaining)` per tier; if any tier is short it returns `409 SOLD_OUT` **without opening a transaction or writing/rolling back rows**. Only requests that may succeed proceed to the reservation transaction.
-
-2. **Tx1 — reserve** (`reserve`): insert `idempotency_keys` as `IN_PROGRESS` under PK `(user_id, key)` (`ON CONFLICT DO NOTHING`); duplicates replay the stored snapshot or wait for the in-flight request. Validate the event/tiers (and re-check current availability before inserts), then insert `orders` (`PENDING_PAYMENT`), `payments` (`PENDING`) and one `order_items` row per tier (`HELD`, `expires_at = now() + interval '10 minutes'` from the **DB clock**). For each item, allocate its `qty` from that tier's 4 `inventory_buckets` (`event_id = ? AND tier_id = ?`):
-   - **Fast path:** pick a random bucket and atomically take the whole qty:
-     ```sql
-     UPDATE inventory_buckets
-     SET remaining = remaining - $qty, updated_at = now()
-     WHERE id = $bucketID AND tier_id = $tierID AND remaining >= $qty;
-     ```
-   - **Fallback:** if no single bucket in that tier has enough, split across that tier's buckets in canonical `bucket_no` order (still atomic conditional updates). Record every take in `booking_allocations(order_item_id, bucket_id, qty)`.
-   - If any item cannot be satisfied (that tier is sold out), the whole transaction rolls back (`409 SOLD_OUT`) — no partial decrements.
-
-   In the same transaction build the `201 PENDING_PAYMENT` response (with `paymentUrl`) and store it as the idempotency snapshot. Commit — row locks are released. **No payment is charged here.**
-
-### Pay — `POST /api/bookings/:id/payment`
-
-3. **Validate + claim**: load the booking, require `X-User-Id` = owner (`403` otherwise), reject terminal states (already `PAID` → `200`, `PAYMENT_FAILED` → `402`, `EXPIRED` → `410`, `CANCELLED` → `409`). Atomically claim the single payment row `PENDING → PROCESSING` and verify the hold is unexpired; if the hold already elapsed, roll back the claim, release the reservation without charging (`payments VOIDED`, order/items `EXPIRED`, inventory restored) and return `410`. Losing concurrent payment requests poll for the winner's outcome (`409 PAYMENT_IN_PROGRESS` after 1.5s).
-4. **Charge outside the transaction** (simulated, provider ref = `sim_<orderId>`, idempotent per order).
-5. **Success — Tx2 confirm**: conditional `HELD → CONFIRMED` only while `expires_at > now()`; if all lines transition, mark order `PAID` + `paid_at`, payment `PROCESSING → SUCCEEDED` + `provider_ref`, write `order.paid` outbox, commit → `200 BookingResponse`.
-6. **Decline**: release `HELD → RELEASED` (`booking_allocations` restored into their exact buckets once per winning conditional transition), order `PAYMENT_FAILED`, payment `PROCESSING → FAILED` + `failure_reason`, outbox `order.payment_failed`, commit → `402`.
-7. **Expiry race after charge** (hold expired before confirm): items `EXPIRED` with bucket allocations restored, order `EXPIRED`, payment `PROCESSING → REFUNDED`, outbox `payment.refunded` + `order.expired`, commit → `410`.
-8. **Hold reaper** (`ExpireHoldsOnce`, every `REAPER_INTERVAL`): claims expired `HELD` rows with `FOR UPDATE SKIP LOCKED`, conditional `HELD → EXPIRED`, restores each item's bucket allocations once (ordered by `event_id, bucket_no` to avoid deadlocks), expires orders with no `HELD` lines left, voids `PENDING` payments / refunds `PROCESSING` payments, and completes stale `IN_PROGRESS` idempotency keys as `410`.
-
-Invariant checked in tests after every scenario:
-
-For every event × tier:
-```
-SUM(inventory_buckets.capacity)  = ticket_tiers.capacity
-SUM(inventory_buckets.remaining) = ticket_tiers.capacity − SUM(active order_items.qty for that tier, status HELD/CONFIRMED)
-SUM(inventory_buckets.remaining) = SUM(inventory_buckets.capacity) − SUM(active booking_allocations.qty)
-SUM(active order_items.qty)      = SUM(active booking_allocations.qty)
-```
-Event totals (capacity/remaining) are sums across all tiers. `SELECT * FROM event_invariant_violations` must return zero rows. Each bucket also has `CHECK (remaining >= 0)` and `CHECK (remaining <= capacity)`; tiers have `CHECK (capacity > 0)`. Each new event × tier automatically gets 4 buckets via triggers (`events_create_buckets`, `ticket_tiers_create_buckets`), splitting the tier capacity evenly with the remainder to the first buckets (seed: VIP 50 → 13/13/12/12, Front Row 100 → 25×4, GA 500 → 125×4).
+Edge cache/CDN, waiting room/admission control, Postgres multi-AZ/replicas/PgBouncer, multi-region write ownership, external outbox broker delivery, and real payment provider integration are documented above as production scale-out work. Implemented in this repo are the correctness core, bucketed inventory, idempotency/TTL, short transactions, payment lease, standalone reaper, outbox dispatcher, advisory-locked migrations, and hardened HTTP/DB settings.
 
 ## Logging & request tracing
 
@@ -188,28 +157,7 @@ Logs are structured with **zap** and written to **stdout and a rotating file** (
 
 ### Booking lifecycle events
 
-The service logs each state transition with order/correlation fields (all inheriting `request_id`):
-
-| Event | Level | Key fields |
-|---|---|---|
-| `booking reserved` | INFO | `order_id`, `user_id`, `event_id`, `idempotency_key`, `total_cents`, `line_items`, `hold_expires_at`, `order_status=PENDING_PAYMENT` |
-| `booking confirmed` | INFO | `order_id`, `user_id`, `provider_ref`, `order_status=PAID` |
-| `idempotency replay` | INFO | `user_id`, `idempotency_key`, `status` |
-| `idempotency key reused with different payload` | WARN | `user_id`, `idempotency_key` |
-| `idempotency key still in progress` | WARN | `user_id`, `idempotency_key` |
-| `booking rejected: sold out` / `event not found` / `tier not found` / `quantity exceeds per-order limit` | WARN | `event_id`, `tier_code`, `tier_id`, `requested_qty`, … |
-| `payment declined; hold released` | WARN | `order_id`, `provider_ref`, `failure_reason`, `payment_status=FAILED` |
-| `hold expired before confirm; charge refunded` | WARN | `order_id`, `provider_ref`, `order_status=EXPIRED`, `payment_status=REFUNDED` |
-| `hold expired before payment; reservation released` | WARN | `order_id`, `order_status=EXPIRED`, `payment_status=VOIDED` |
-| `payment still in progress` | WARN | `order_id` (concurrent payment poll timed out → 409) |
-| `hold reaper expired holds` | INFO | `line_items` |
-| `hold reaper error` | ERROR | `error` |
-| `request failed` (handler 500) | ERROR | `operation`, `error`, plus request fields |
-| `health check failed: database unavailable` | ERROR | underlying ping error (public body stays generic `503`) |
-| `panic recovered` | ERROR | `panic`, `stack` (returns `500 INTERNAL_ERROR`) |
-| `sql error` | ERROR | `error`, `sql`, `rows`, `elapsed` (GORM `ErrRecordNotFound` is not treated as error) |
-| `slow sql` | WARN | `sql`, `rows`, `elapsed`, `threshold` (> 200ms) |
-| `sql` | DEBUG | every statement when `LOG_LEVEL=debug` |
+See [LOGGING.md](./LOGGING.md) for the full list of lifecycle events, levels and key log fields.
 
 ### Failure investigation tips
 
@@ -229,114 +177,41 @@ make test-race
 make coverage        # merged cross-package statement coverage + html profile path
 ```
 
-Coverage includes:
+### Code coverage
 
-- Catalog/users/health endpoints
-- Reserve → `201 PENDING_PAYMENT` + `paymentUrl`; pay route → `200 PAID`; creation-key replay returns the original reservation snapshot; `GET` booking / user bookings
-- Payment route validation, ownership (`403`), malformed body/booking id
-- Idempotency reuse with a different payload (`422`)
-- Concurrent duplicate creation requests with one key → one reservation
-- **No oversell under 40 concurrent reserve requests for 10 tickets** → exactly 10 `201`, 30 `409 SOLD_OUT`, remaining `0`, invariant clean
-- No oversell when quantity > 1 (6 requests × qty 2 against capacity 5 → 2 succeed, remaining 1)
-- Multi-tier reserve + pay + atomic rollback when total qty exceeds the event bucket pool
-- Bucket split fallback (qty larger than any single bucket splits across buckets; decline restores exact buckets)
-- Payment decline releases inventory, replays `402` on the failed booking, fresh reservation succeeds
-- Concurrent payment attempts for one booking → exactly one provider charge, one consistent final state
-- Hold elapsed before payment → `410` + `VOIDED` without charging; hold expiry during charge → `410` + `REFUNDED`
-- Reaper expiry is idempotent (second run does not double-restore)
-- Reaper ticker loop processes holds, logs and stops on cancel; DB-error logging path
-- Idempotency `IN_PROGRESS` timeout (`409`) and caller-context cancellation while waiting
-- Handler 5xx/503 error envelopes with an unreachable DB; CORS preflight; non-test router mode
-- Seeder idempotency/reset + closed-DB errors; migration idempotency/errors; model table names
-
-## Stress test (simple script — curl + xargs, no extra tools)
-
-With the API running (`make run`), run:
+Coverage is generated on demand by `make coverage` (`scripts/coverage.sh`) — there is no checked-in coverage report file. The script runs each `internal/*` package's tests with `-coverpkg=./internal/...` and merges the cross-package profiles into `/tmp/ticket_booking_coverage.out`:
 
 ```bash
-./scripts/stress.sh                 # all 3 scenarios, resets the dev DB between them
-MODE=oversell ./scripts/stress.sh   # oversell race only
-MODE=idempotency ./scripts/stress.sh
-MODE=throughput ./scripts/stress.sh
-CONCURRENCY=100 EXTRA=200 THROUGHPUT_N=500 ./scripts/stress.sh
-RESET=0 BASE=http://other-host:8080 ./scripts/stress.sh   # don't reset the DB
+make coverage
+# generate browsable HTML from the merged profile:
+go tool cover -html=/tmp/ticket_booking_coverage.out
 ```
 
-What it checks:
+Latest local coverage report (requires the podman Postgres container to be running):
 
-1. **Oversell race** — fires `capacity + EXTRA` unique-key reservations in parallel; expects exactly `capacity` × `201` and `EXTRA` × `409 SOLD_OUT`, `remaining = 0`.
-2. **Idempotency storm** — `IDEMPOTENCY_N` parallel requests with the same user + key; expects one distinct booking id, one user booking, and `remaining` down by exactly 1.
-3. **Throughput / latency** — `THROUGHPUT_N` parallel unique reservations within capacity; reports status codes, p50/p95/p99/max latency, wall time and req/s.
+| Package | Covered / Total statements | Coverage |
+|---|---:|---:|
+| `internal/api` | 161 / 181 | 89.0% |
+| `internal/database` | 36 / 61 | 59.0% |
+| `internal/logger` | 57 / 58 | 98.3% |
+| `internal/models` | 8 / 8 | 100.0% |
+| `internal/seed` | 13 / 16 | 81.2% |
+| `internal/service` | 598 / 744 | 80.4% |
+| `internal/testsupport` | 37 / 43 | 86.0% |
+| **Total** | **910 / 1111** | **81.9%** |
 
-Config env: `BASE`, `EVENT`, `GA_TIER`, `USER_ID`, `CONCURRENCY` (default 50), `EXTRA` (default 100), `IDEMPOTENCY_N` (100), `THROUGHPUT_N` (300), `MODE` (`all|oversell|idempotency|throughput`), `RESET` (`1|0`).
-
-Local baseline (Apple Silicon laptop, API + podman Postgres, 50-way curl concurrency, `LOG_LEVEL=warn`): oversell 750 requests vs 650 tickets → 650×201 / 100×409, p95 ~167ms, ~360 req/s; idempotency 100 concurrent retries → one booking; throughput 300 reservations → p95 ~148ms, ~337 req/s. Numbers are machine-dependent.
-
-### 50k-user load test (`cmd/loadtest`)
-
-For larger runs use the stdlib-only Go load generator (`cmd/loadtest`, no external load-test libraries):
-
-```bash
-# 1. optional: create 50,000 mock users + ID file for unique X-User-Id per request
-go run ./cmd/seed -reset
-podman exec techcraft-postgres psql -U ticket -d ticket_booking -qAt \
-  -c "INSERT INTO users (display_name) SELECT 'Load User ' || g FROM generate_series(1,50000) g;"
-podman exec techcraft-postgres psql -U ticket -d ticket_booking -qAt \
-  -c "SELECT id FROM users WHERE display_name LIKE 'Load User %' ORDER BY created_at, id" > /tmp/load_users.txt
-
-# 2. run server with request logs quiet
-PORT=8080 APP_ENV=production LOG_LEVEL=error LOG_FILE=off go run ./cmd/server
-
-# 3. fire 50,000 unique-user reservation attempts
-go run ./cmd/loadtest -requests 50000 -concurrency 1000 \
-  -users-file /tmp/load_users.txt -key-prefix load50k -timeout 30s
-```
-
-Optimized result (current per-tier schema, GA quota 500; Apple Silicon, API + podman Postgres 5 CPU / 8 GB, 1,000 in-flight, request logging disabled, pool `DB_MAX_OPEN_CONNS=80` / `DB_MAX_IDLE_CONNS=40`, loadtest retries transient resets with the same Idempotency-Key):
-
-```bash
-DB_MAX_OPEN_CONNS=80 DB_MAX_IDLE_CONNS=40 \
-  PORT=8080 APP_ENV=production LOG_LEVEL=error LOG_FILE=off RUN_REAPER=false go run ./cmd/server
-go run ./cmd/loadtest -requests 50000 -concurrency 1000 \
-  -users-file /tmp/load_users.txt -key-prefix load50k -timeout 30s -progress 2s
-```
-
-- 50,000 requests (50,000 unique users) in **7.72s** → **~6,481 req/s**
-- **500 × 201** (GA quota reserved) · **49,500 × 409** (sold out) · 621 transient `connection_reset` events retried with the same `Idempotency-Key` → **0 final client errors**, no 5xx
-- latency: avg 153ms · p50 112ms · **p95 362ms** (&lt; 500ms target) · p99 1.187s · max 2.544s
-- DB after: exactly 500 orders, 500 order items, 500 idempotency keys; GA remaining 0, event remaining 150 (VIP 50 + Front Row 100); `event_invariant_violations` 0 → no oversell and retries idempotent.
-
-What made the difference (previous baseline was p95 2.017s, ~1,157 req/s, pool 25):
-
-1. **Read-only sold-out fast path** — sold-out requests now execute two plain SELECTs (combined user+idempotency check, single event/tier/bucket-sum query) and return 409 with no transaction, inserts, bucket update attempts or rollback. The atomic conditional bucket `UPDATE` inside the transaction remains authoritative.
-2. **Configurable DB pool** (`DB_MAX_OPEN_CONNS` / `DB_MAX_IDLE_CONNS`) — 80/40 instead of hardcoded 25/10 prevents sold-out checks from queueing behind 25 connections.
-3. **In-transaction availability check before inserts** — requests that slip through the precheck during a sell-out wave fail before inserting order/payment/items.
-4. **Retry-safe load generator** — transient TCP resets (burst dialing against the macOS 128 accept backlog) are retried up to twice with the same `Idempotency-Key`; the DB still ends with one order per successful key.
-
-Remaining scale notes for the real 50k-simultaneous / 99.99% target:
-
-1. **Single API + single Postgres** here; production needs stateless API pods behind a LB, Postgres multi-AZ + replicas, PgBouncer transaction pooling, admission control/waiting room and edge read caching as described in `architecture.html`/`DESIGN.md`.
-2. **True 50k simultaneous connections from one host is not practical locally** (macOS ephemeral port range ~16k, accept backlog 128); "50,000 users" means 50,000 unique users/requests with up to 1,000 in-flight. Use multiple client hosts or a distributed load test behind an LB.
-3. **Success-path capacity at 50k orders is not measured** — GA quota 500 means only 500 requests took the full write path; raise quotas/buckets (or use multiple events/tiers) and add a mixed reserve+pay scenario to measure write-heavy throughput.
-4. **Logging was disabled** (`LOG_LEVEL=error LOG_FILE=off`); at production volume sample INFO logs or ship asynchronously.
-
-Historical baseline (pre-optimization, event-level 650 capacity, pool fixed at 25, no precheck): 43.2s (~1,157 req/s), 650×201 / 49,324×409, 26 resets, p50 720ms, p95 2.017s, p99 2.818s — see the root `stress-report.html` for full charts and comparison.
+Note: `cmd/*` and `internal/config` are not part of the current `scripts/coverage.sh` package list.
 
 ## Layout
 
 ```
 backend/
-  cmd/server/main.go              # config, migrate, reaper, graceful shutdown
+  cmd/server/main.go              # config, migrate, outbox worker, graceful shutdown
+  cmd/reaper/main.go              # standalone hold-expiry worker process
   cmd/seed/main.go                # standalone seeder CLI (idempotent, optional -reset)
   internal/config/                # env config
   internal/logger/                # zap setup, context logger, GORM SQL logger
   internal/database/              # GORM connect, embedded schema migrations
-    migrations/001_init.sql
-    migrations/002_drop_tier_event_id.sql
-    migrations/003_move_capacity_to_events.sql
-    migrations/004_payment_processing_status.sql
-    migrations/005_bucketing.sql
-    migrations/006_per_tier_inventory.sql
   internal/seed/                  # Go/GORM seeding logic + fixed seed IDs
   internal/models/                # GORM models mapped to the schema
   internal/service/               # booking tx, bucket allocation, idempotency, payment sim, reaper, catalog
@@ -345,6 +220,6 @@ backend/
   scripts/db-up.sh                # podman Postgres setup
 ```
 
-## Deliberately out of scope (documented in root DESIGN.md / architecture.html)
+## Deliberately out of scope
 
-Edge cache, admission control / waiting room, inventory sub-buckets (hot-row sharding), multi-region, PgBouncer, outbox consumer workers. The schema and flow leave clear extension points (`inventory_buckets`, outbox polling, idempotency TTL cleanup, reconciliation).
+See [Scaling, availability and performance (design intent)](#scaling-availability-and-performance-design-intent) above for what is implemented locally versus the production scale-out design. Short version: edge cache, waiting room/admission control, Postgres HA/read replicas/PgBouncer, multi-region writes, external outbox delivery targets, and real payment integration are design-only here; the code leaves extension points (`inventory_buckets`, outbox polling, reconciliation, idempotency TTL cleanup).

@@ -14,8 +14,37 @@ import (
 	"ticketbooking/internal/service"
 )
 
+const maxJSONBodyBytes int64 = 64 << 10 // 64 KiB is ample for booking/payment bodies
+
 func writeJSON(c *gin.Context, status int, body []byte) {
 	c.Data(status, "application/json; charset=utf-8", body)
+}
+
+// decodeRequestJSON decodes a size-limited JSON body. When allowEmpty is true,
+// an empty body is accepted (used by the optional payment body).
+func decodeRequestJSON(c *gin.Context, dst any, allowEmpty bool) bool {
+	if c.Request.Body == nil {
+		if allowEmpty {
+			return true
+		}
+		writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Request body must be valid JSON.")
+		return false
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxJSONBodyBytes)
+	err := json.NewDecoder(c.Request.Body).Decode(dst)
+	if err == nil {
+		return true
+	}
+	if allowEmpty && errors.Is(err, io.EOF) {
+		return true
+	}
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		writeError(c, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "Request body is too large.")
+		return false
+	}
+	writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Request body must be valid JSON.")
+	return false
 }
 
 func writeError(c *gin.Context, status int, code, message string) {
@@ -141,15 +170,26 @@ func getBookingHandler(svc *service.Service) gin.HandlerFunc {
 
 func createBookingHandler(svc *service.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Headers are validated by the service; decode the body first so
-		// malformed JSON always yields a clear 400.
-		var in service.CreateBookingInput
-		if err := json.NewDecoder(c.Request.Body).Decode(&in); err != nil {
-			writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Request body must be valid JSON.")
-			return
-		}
+		// Validate required identity/idempotency headers before decoding the
+		// body so header errors take precedence over malformed JSON.
 		userID := strings.TrimSpace(c.GetHeader("X-User-Id"))
 		idemKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+		switch {
+		case userID == "":
+			writeError(c, http.StatusBadRequest, "USER_REQUIRED", "X-User-Id header is required (mock identity).")
+			return
+		case idemKey == "":
+			writeError(c, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header is required.")
+			return
+		case len(idemKey) > 128:
+			writeError(c, http.StatusBadRequest, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must be at most 128 characters.")
+			return
+		}
+
+		var in service.CreateBookingInput
+		if !decodeRequestJSON(c, &in, false) {
+			return
+		}
 
 		status, body, err := svc.CreateBooking(c.Request.Context(), userID, idemKey, in)
 		if err != nil {
@@ -165,14 +205,14 @@ func createBookingHandler(svc *service.Service) gin.HandlerFunc {
 func payBookingHandler(svc *service.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID := strings.TrimSpace(c.GetHeader("X-User-Id"))
+		if userID == "" {
+			writeError(c, http.StatusBadRequest, "USER_REQUIRED", "X-User-Id header is required (mock identity).")
+			return
+		}
 
 		var in service.PayBookingInput
-		if c.Request.Body != nil {
-			err := json.NewDecoder(c.Request.Body).Decode(&in)
-			if err != nil && !errors.Is(err, io.EOF) {
-				writeError(c, http.StatusBadRequest, "INVALID_REQUEST", "Request body must be valid JSON.")
-				return
-			}
+		if !decodeRequestJSON(c, &in, true) {
+			return
 		}
 
 		status, body, err := svc.PayBooking(c.Request.Context(), userID, c.Param("id"), in)

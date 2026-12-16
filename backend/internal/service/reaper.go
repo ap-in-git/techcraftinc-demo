@@ -85,18 +85,26 @@ func (s *Service) ExpireHoldsOnce(ctx context.Context) (int, error) {
 				continue
 			}
 			if err := tx.Exec(
-				`UPDATE payments SET status = 'VOIDED', updated_at = now()
+				`UPDATE payments SET status = 'VOIDED', processing_lease_until = NULL, updated_at = now()
 				 WHERE order_id = ? AND status = 'PENDING'`, orderID,
 			).Error; err != nil {
 				return err
 			}
 			// A payment attempt that was mid-flight when the hold expired is
 			// compensated (the simulated provider has no real void semantics).
-			if err := tx.Exec(
-				`UPDATE payments SET status = 'REFUNDED', updated_at = now()
+			refundUpd := tx.Exec(
+				`UPDATE payments SET status = 'REFUNDED', processing_lease_until = NULL, updated_at = now()
 				 WHERE order_id = ? AND status = 'PROCESSING'`, orderID,
-			).Error; err != nil {
-				return err
+			)
+			if refundUpd.Error != nil {
+				return refundUpd.Error
+			}
+			if refundUpd.RowsAffected == 1 {
+				if err := insertOutbox(tx, "payment", orderID, "payment.refunded", map[string]any{
+					"orderId": orderID, "reason": "hold_expired",
+				}); err != nil {
+					return err
+				}
 			}
 			expiredBody, _ := json.Marshal(ErrorEnvelope{Error: ErrorBody{
 				Code:    "HOLD_EXPIRED",
@@ -149,6 +157,11 @@ func (s *Service) RunReaper(ctx context.Context, interval time.Duration) {
 			}
 			if n > 0 {
 				s.logFor(ctx).Info("hold reaper expired holds", zap.Int("line_items", n))
+			}
+			if purged, err := s.PurgeExpiredIdempotencyKeys(ctx); err != nil {
+				s.logFor(ctx).Error("idempotency cleanup error", zap.Error(err))
+			} else if purged > 0 {
+				s.logFor(ctx).Info("expired idempotency keys purged", zap.Int64("keys", purged))
 			}
 		}
 	}
