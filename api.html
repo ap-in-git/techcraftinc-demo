@@ -1,0 +1,1298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>API Reference — Ticket Booking (Go + Gin)</title>
+<style>
+  :root{
+    --bg:#f5f6fa; --surface:#fff; --ink:#0f172a; --body:#334155; --muted:#64748b;
+    --line:#e2e8f0; --accent:#4f46e5; --accent-soft:#eef2ff; --accent-ink:#3730a3;
+    --green:#047857; --green-bg:#ecfdf5; --amber:#b45309; --amber-bg:#fffbeb;
+    --red:#b91c1c; --red-bg:#fef2f2; --cyan:#0e7490; --cyan-bg:#ecfeff;
+    --purple:#6d28d9; --purple-bg:#f5f3ff;
+    --sidebar:#0f172a; --radius:14px;
+    --shadow:0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.05);
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--body);font-family:var(--sans);font-size:15.5px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  code{font-family:var(--mono);font-size:.86em;background:#f1f5f9;border:1px solid #e2e8f0;padding:1px 6px;border-radius:6px;color:#334155;white-space:nowrap}
+  pre code{background:none;border:none;padding:0;white-space:pre;color:inherit}
+
+  /* Sidebar */
+  .sidebar{position:fixed;inset:0 auto 0 0;width:280px;background:var(--sidebar);color:#cbd5e1;padding:24px 16px 32px;overflow-y:auto;z-index:40;transition:transform .25s ease}
+  .brand{display:flex;align-items:center;gap:12px;padding:0 8px 20px;border-bottom:1px solid rgba(255,255,255,.09);margin-bottom:16px}
+  .brand-mark{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#22d3ee);display:grid;place-items:center;color:#fff;font-weight:800;font-size:11px;flex:none}
+  .brand strong{display:block;color:#fff;font-size:14.5px}
+  .brand span{display:block;font-size:11.5px;color:#94a3b8;margin-top:1px}
+  .nav-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.14em;color:#64748b;padding:12px 10px 6px;font-weight:700}
+  .sidebar a{display:block;color:#94a3b8;text-decoration:none;font-size:12.5px;padding:5px 10px;border-radius:8px;border-left:2px solid transparent;transition:all .15s}
+  .sidebar a:hover{color:#e2e8f0;background:rgba(255,255,255,.05)}
+  .sidebar a.active{color:#fff;background:rgba(99,102,241,.18);border-left-color:#818cf8}
+  .sidebar a .m{display:inline-block;width:38px;font-family:var(--mono);font-size:9.5px;font-weight:700;letter-spacing:.02em}
+  .m-GET{color:#34d399}
+  .m-POST{color:#fbbf24}
+  .m-OPT{color:#a5b4fc}
+  .sidebar a.active .m{color:inherit}
+  .sidebar .doclinks{margin-top:18px;padding-top:12px;border-top:1px solid rgba(255,255,255,.09)}
+  .sidebar-foot{margin-top:18px;padding:13px 12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:12px;font-size:12px;color:#94a3b8;line-height:1.5}
+  .sidebar-foot strong{color:#e2e8f0;display:block;margin-bottom:2px;font-size:12px}
+
+  .main{margin-left:280px;min-height:100vh}
+  .topbar{display:none;position:sticky;top:0;z-index:30;background:rgba(15,23,42,.96);backdrop-filter:blur(8px);color:#fff;padding:12px 16px;align-items:center;gap:12px}
+  .topbar button{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:36px;height:36px;font-size:17px;cursor:pointer}
+  .topbar span{font-size:14px;font-weight:600}
+  .overlay{display:none;position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:35}
+
+  .hero{padding:46px 52px 24px;max-width:1240px}
+  .eyebrow{font-size:11.5px;text-transform:uppercase;letter-spacing:.16em;font-weight:700;color:var(--accent)}
+  .hero h1{font-size:clamp(28px,3.4vw,40px);letter-spacing:-.03em;line-height:1.12;color:var(--ink);margin:10px 0 12px;font-weight:800}
+  .hero p.lead{font-size:16.5px;color:var(--muted);max-width:780px;margin:0 0 20px}
+  .badges{display:flex;flex-wrap:wrap;gap:8px}
+  .badge{font-size:12px;font-weight:600;padding:5px 11px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:#475569}
+  .badge.accent{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent-ink)}
+  .badge.green{background:var(--green-bg);border-color:#a7f3d0;color:var(--green)}
+
+  .panels{padding:8px 52px 90px;max-width:1240px}
+  .doc-section{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:28px 32px;margin:0 0 18px;box-shadow:var(--shadow);scroll-margin-top:22px}
+  .doc-section h2{font-size:20px;letter-spacing:-.02em;color:var(--ink);margin:0 0 12px;font-weight:750;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .doc-section h2 .num{font-size:12px;font-weight:700;color:var(--accent);background:var(--accent-soft);padding:3px 8px;border-radius:7px;flex:none}
+  .doc-section h3{font-size:15.5px;color:var(--ink);margin:24px 0 8px;font-weight:700}
+  .doc-section p{margin:0 0 12px}
+  .doc-section ul,.doc-section ol{margin:0 0 12px;padding-left:22px}
+  .doc-section li{margin:5px 0}
+  .doc-section li strong{color:var(--ink)}
+  .doc-section > :last-child{margin-bottom:0}
+
+  .route-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+  .route-head h2{margin:0;font-family:var(--mono);font-size:17px;font-weight:700}
+  .method{display:inline-block;font-family:var(--mono);font-size:11px;font-weight:800;letter-spacing:.06em;padding:4px 9px;border-radius:7px;border:1px solid}
+  .method.get{background:var(--green-bg);color:var(--green);border-color:#a7f3d0}
+  .method.post{background:var(--amber-bg);color:var(--amber);border-color:#fde68a}
+  .method.opt{background:var(--accent-soft);color:var(--accent-ink);border-color:#c7d2fe}
+  .route-path{font-family:var(--mono);font-size:17px;color:var(--ink);font-weight:700;letter-spacing:-.01em}
+
+  .callout{border-radius:12px;padding:15px 17px;margin:14px 0;border:1px solid;font-size:14.5px}
+  .callout .label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.12em;font-weight:800;margin-bottom:4px;opacity:.85}
+  .callout.rule{background:linear-gradient(135deg,#eef2ff,#f0f9ff);border-color:#c7d2fe;color:#312e81}
+  .callout.warn{background:var(--amber-bg);border-color:#fde68a;color:#78350f}
+  .callout.good{background:var(--green-bg);border-color:#a7f3d0;color:#065f46}
+  .callout.info{background:#f8fafc;border-color:var(--line);color:#334155}
+  .callout strong{color:inherit}
+
+  .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:12px 0 16px}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--surface)}
+  th{background:#f8fafc;text-align:left;font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);padding:9px 13px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:9px 13px;border-bottom:1px solid #f1f5f9;vertical-align:top;line-height:1.5}
+  tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:#fafbff}
+  td strong{color:var(--ink)}
+  td code,th code{font-size:12px}
+  .col-c{width:190px}
+  .col-t{width:130px}
+  .col-s{width:70px;white-space:nowrap}
+
+  .status{display:inline-block;font-family:var(--mono);font-size:11px;font-weight:800;padding:1px 7px;border-radius:999px;border:1px solid;white-space:nowrap}
+  .status.s2{background:var(--green-bg);border-color:#a7f3d0;color:var(--green)}
+  .status.s4{background:var(--amber-bg);border-color:#fde68a;color:var(--amber)}
+  .status.s5{background:var(--red-bg);border-color:#fecaca;color:var(--red)}
+
+  .pill{display:inline-block;font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;white-space:nowrap;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0}
+  .pill.req{background:var(--red-bg);color:var(--red);border-color:#fecaca}
+  .pill.opt{background:#f8fafc;color:var(--muted);border-color:var(--line)}
+  .pill.pk{background:var(--accent-soft);color:var(--accent-ink);border-color:#c7d2fe}
+
+  .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+  .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+  .card{border:1px solid var(--line);border-radius:12px;padding:15px 17px;background:#fcfcfe}
+  .card h4{margin:0 0 6px;font-size:14px;color:var(--ink)}
+  .card p{margin:0;font-size:13.5px;color:var(--body)}
+  .card .tag{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:5px}
+
+  .steps{counter-reset:step;list-style:none;padding:0;margin:12px 0;display:flex;flex-direction:column;gap:7px}
+  .steps > li{position:relative;padding:11px 13px 11px 50px;border:1px solid var(--line);border-radius:12px;background:#fcfcfe;counter-increment:step;margin:0;font-size:13.5px}
+  .steps > li::before{content:counter(step);position:absolute;left:13px;top:11px;width:25px;height:25px;border-radius:8px;background:var(--accent-soft);color:var(--accent-ink);font-size:12px;font-weight:800;display:grid;place-items:center}
+  .steps > li strong:first-child{color:var(--ink)}
+
+  .codeblock{position:relative;margin:10px 0 16px}
+  .codeblock pre{margin:0;background:#0f172a;color:#e2e8f0;border-radius:12px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.55;border:1px solid #1e293b}
+  .codeblock .copy{position:absolute;top:9px;right:9px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);color:#cbd5e1;font:inherit;font-size:11px;font-weight:600;padding:4px 9px;border-radius:7px;cursor:pointer}
+  .codeblock .copy:hover{background:rgba(255,255,255,.15);color:#fff}
+  .codeblock .cap{font-family:var(--mono);font-size:11px;color:var(--muted);margin:0 0 4px}
+  .json .k{color:#93c5fd}
+  .json .s{color:#86efac}
+  .json .n{color:#fcd34d}
+  .json .b{color:#f0abfc}
+  .cmt{color:#64748b}
+
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13.5px;margin:10px 0}
+  .kv dt{color:var(--ink);font-weight:700}
+  .kv dd{margin:0}
+
+  .diagram-body{padding:6px 16px 12px;overflow-x:auto}
+  .diagram-body svg{display:block;width:100%;height:auto;min-width:900px;border-radius:12px;background:#fff;border:1px solid var(--line)}
+
+  .footer{max-width:1240px;padding:0 52px 46px;color:var(--muted);font-size:12.5px}
+  .footer a{color:var(--accent);text-decoration:none}
+
+  @media (max-width: 980px){
+    .sidebar{transform:translateX(-100%);width:290px}
+    body.nav-open .sidebar{transform:none;box-shadow:0 0 60px rgba(0,0,0,.4)}
+    body.nav-open .overlay{display:block}
+    .main{margin-left:0}
+    .topbar{display:flex}
+    .hero{padding:26px 20px 18px}
+    .panels{padding:16px 20px 70px}
+    .doc-section{padding:20px 18px}
+    .footer{padding:0 20px 40px}
+    .grid-2,.grid-3{grid-template-columns:1fr}
+  }
+  @media print{
+    .sidebar,.topbar,.overlay,.copy{display:none!important}
+    .main{margin:0}
+    .panels{padding:0}
+    .doc-section{box-shadow:none;break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+
+<div class="overlay" id="overlay"></div>
+
+<aside class="sidebar" id="sidebar">
+  <div class="brand">
+    <div class="brand-mark">API</div>
+    <div><strong>API Reference</strong><span>Go + Gin · v1 routes</span></div>
+  </div>
+
+  <div class="nav-label">Study guide</div>
+  <a href="#a1" class="active">Base URL &amp; conventions</a>
+  <a href="#a2">Route summary</a>
+  <a href="#a3">Error envelope &amp; codes</a>
+  <a href="#a4">Models &amp; statuses</a>
+
+  <div class="nav-label">Routes</div>
+  <a href="#r-health"><span class="m m-GET">GET</span> /healthz</a>
+  <a href="#r-events"><span class="m m-GET">GET</span> /api/events</a>
+  <a href="#r-event"><span class="m m-GET">GET</span> /api/events/:id</a>
+  <a href="#r-users"><span class="m m-GET">GET</span> /api/users</a>
+  <a href="#r-user-bookings"><span class="m m-GET">GET</span> /api/users/:id/bookings</a>
+  <a href="#r-booking"><span class="m m-GET">GET</span> /api/bookings/:id</a>
+  <a href="#r-create"><span class="m m-POST">POST</span> /api/bookings</a>
+  <a href="#r-pay"><span class="m m-POST">POST</span> /api/bookings/:id/payment</a>
+  <a href="#r-options"><span class="m m-OPT">OPT</span> preflight</a>
+
+  <div class="nav-label">Deep dive</div>
+  <a href="#a5">POST /api/bookings flow</a>
+  <a href="#a6">Idempotency study</a>
+  <a href="#a7">DB side effects</a>
+  <a href="#a8">Curl cookbook</a>
+
+  <div class="doclinks">
+    <div class="nav-label">Companion docs</div>
+    <a href="index.html">Design &amp; Requirements</a>
+    <a href="architecture.html">Architecture v1 → v2</a>
+    <a href="schema.html">Database Schema</a>
+    <a href="stress-report.html">Stress Test Report</a>
+    <a href="backend/README.md">backend/README.md</a>
+  </div>
+  <div class="sidebar-foot">
+    <strong>8 routes + preflight</strong>
+    Base URL <code style="background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12);color:#c7d2fe">http://localhost:8080</code>
+  </div>
+</aside>
+
+<div class="topbar">
+  <button id="menuBtn" aria-label="Open navigation">☰</button>
+  <span>API Reference · Ticket Booking</span>
+</div>
+
+<main class="main">
+  <header class="hero">
+    <div class="eyebrow">Backend Study Guide · Gin + GORM + PostgreSQL</div>
+    <h1>API Reference — Every Route, In Detail</h1>
+    <p class="lead">Every endpoint the Go backend exposes: purpose, headers, path/query params, request schemas, validation order, success and failure bodies, HTTP status codes, idempotency semantics, database side effects and copy-paste curl examples.</p>
+    <div class="badges">
+      <span class="badge accent">Base URL · http://localhost:8080</span>
+      <span class="badge green">5 GET routes</span>
+      <span class="badge">2 POST routes</span>
+      <span class="badge">CORS preflight</span>
+      <span class="badge">No auth · mock X-User-Id</span>
+      <span class="badge">Money = integer cents USD</span>
+    </div>
+  </header>
+
+  <div class="panels">
+
+    <!-- 01 Base conventions -->
+    <section class="doc-section" id="a1">
+      <h2><span class="num">01</span> Base URL &amp; conventions</h2>
+      <dl class="kv">
+        <dt>Base URL</dt><dd><code>http://localhost:8080</code> (server logs the port; override with <code>PORT</code>)</dd>
+        <dt>Content type</dt><dd>JSON request bodies and JSON responses; responses use <code>application/json; charset=utf-8</code></dd>
+        <dt>Route prefix</dt><dd>All product routes live under <code>/api</code>; <code>/healthz</code> is unprefixed</dd>
+        <dt>Auth</dt><dd>None. Booking writes identify the caller with the mock header <code>X-User-Id</code> (must be an existing user UUID)</dd>
+        <dt>Money</dt><dd>Integer cents, always USD (<code>10000</code> = $100.00). Generated by the server from catalog prices — client prices are ignored</dd>
+        <dt>Time</dt><dd>All timestamps RFC 3339 in UTC (<code>…Z</code>). Hold expiry is computed with the Postgres clock (<code>now() + interval '10 minutes'</code>), never Go's clock</dd>
+        <dt>IDs</dt><dd>UUIDs (v4) generated by the server; invalid UUIDs on reads become <code>404</code>, on writes <code>400</code></dd>
+        <dt>JSON naming</dt><dd>camelCase fields; absent optional fields are omitted (<code>paidAt</code>, <code>providerRef</code>, <code>failureReason</code>, <code>countryCode</code>)</dd>
+        <dt>Request tracing</dt><dd>Every response carries <code>X-Request-Id</code> (echoed from the request header or generated as a UUID). Request logs, booking lifecycle logs, SQL errors and panics all carry that id; logs go to stdout and <code>logs/backend.log</code> via zap</dd>
+      </dl>
+
+      <h3>Seeded IDs (fixed for demos &amp; tests)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Entity</th><th>ID</th><th>Details</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Event</strong></td><td><code>10000000-0000-4000-8000-000000000001</code></td><td>Midnight Sky Tour — Live in Concert · Summit Arena · <code>2026-07-18T23:30:00Z</code> · <code>America/New_York</code> · capacity 650 (50+100+500) · 12 buckets (4 per tier)</td></tr>
+            <tr><td><strong>VIP</strong></td><td><code>30000000-0000-4000-8000-000000000001</code></td><td><code>code: VIP</code> · $100 (<code>10000</code>) · 50 available · max 6 / order</td></tr>
+            <tr><td><strong>Front Row</strong></td><td><code>30000000-0000-4000-8000-000000000002</code></td><td><code>code: FRONT_ROW</code> · $50 (<code>5000</code>) · 100 available · max 6 / order</td></tr>
+            <tr><td><strong>GA</strong></td><td><code>30000000-0000-4000-8000-000000000003</code></td><td><code>code: GA</code> · $10 (<code>1000</code>) · 500 available · max 6 / order</td></tr>
+            <tr><td><strong>Ava Chen</strong></td><td><code>20000000-0000-4000-8000-000000000001</code></td><td><code>America/New_York</code> · US</td></tr>
+            <tr><td><strong>Kenji Sato</strong></td><td><code>20000000-0000-4000-8000-000000000002</code></td><td><code>Asia/Tokyo</code> · JP</td></tr>
+            <tr><td><strong>Zanele Dlamini</strong></td><td><code>20000000-0000-4000-8000-000000000003</code></td><td><code>Africa/Johannesburg</code> · ZA</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Headers</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Header</th><th>Direction</th><th>Routes</th><th>Rules</th></tr></thead>
+          <tbody>
+            <tr><td><code>Content-Type: application/json</code></td><td>Request</td><td><code>POST /api/bookings</code></td><td>Body must decode as JSON or <code>400 INVALID_REQUEST</code></td></tr>
+            <tr><td><code>X-User-Id</code></td><td>Request</td><td><code>POST /api/bookings</code></td><td>Required. Missing → <code>400 USER_REQUIRED</code>; malformed UUID → <code>400 INVALID_USER_ID</code>; valid UUID not in <code>users</code> → <code>404 USER_NOT_FOUND</code></td></tr>
+            <tr><td><code>Idempotency-Key</code></td><td>Request</td><td><code>POST /api/bookings</code></td><td>Required. Trimmed. 1–128 chars (<code>400 IDEMPOTENCY_KEY_REQUIRED</code> / <code>400 INVALID_IDEMPOTENCY_KEY</code>). Same user + key + payload replays; different payload → <code>422</code></td></tr>
+            <tr><td><code>Access-Control-Allow-Origin</code></td><td>Response</td><td>All</td><td><code>*</code> (permissive for local dev, no auth)</td></tr>
+            <tr><td><code>X-Request-Id</code></td><td>Request &amp; response</td><td>All</td><td>Optional client-supplied correlation id (≤128 chars); otherwise the server generates a UUID. Echoed on the response and included in structured logs</td></tr>
+            <tr><td><code>Access-Control-Allow-Headers</code></td><td>Response</td><td>All</td><td><code>Content-Type, X-User-Id, Idempotency-Key, X-Request-Id</code></td></tr>
+            <tr><td><code>Access-Control-Expose-Headers</code></td><td>Response</td><td>All</td><td><code>X-Request-Id</code></td></tr>
+            <tr><td><code>Access-Control-Allow-Methods</code></td><td>Response</td><td>All</td><td><code>GET, POST, OPTIONS</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Error envelope</h3>
+      <p>Every error response across every route has exactly this shape (the same JSON is stored as the idempotency snapshot for <code>402</code>/<code>410</code> outcomes):</p>
+      <div class="codeblock"><button class="copy" type="button">Copy</button><pre>{
+  "error": {
+    "code": "SOLD_OUT",
+    "message": "Not enough tickets remaining."
+  }
+}</pre></div>
+      <ul>
+        <li><code>code</code> — stable machine-readable enum (see <a href="#a3" style="color:var(--accent)">section 03</a>)</li>
+        <li><code>message</code> — human-readable sentence for UI/toast display</li>
+        <li>No other top-level keys are added; successful responses do not contain <code>error</code></li>
+      </ul>
+    </section>
+
+    <!-- 02 Route summary -->
+    <section class="doc-section" id="a2">
+      <h2><span class="num">02</span> Route summary</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Method</th><th>Path</th><th>What it does</th><th>Success</th><th>Errors</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><span class="method get">GET</span></td>
+              <td><code>/healthz</code></td>
+              <td>Service + database liveness check (<code>sql.DB.PingContext</code>)</td>
+              <td><span class="status s2">200</span> <code>{"status":"ok"}</code></td>
+              <td><span class="status s5">503</span> <code>DATABASE_UNAVAILABLE</code></td>
+            </tr>
+            <tr>
+              <td><span class="method get">GET</span></td>
+              <td><code>/api/events</code></td>
+              <td>List all events (ordered by <code>starts_at</code>) with per-tier <code>capacity</code>/<code>remaining</code>/<code>soldOut</code> and event totals</td>
+              <td><span class="status s2">200</span> array of EventView</td>
+              <td><span class="status s5">500</span> <code>INTERNAL_ERROR</code></td>
+            </tr>
+            <tr>
+              <td><span class="method get">GET</span></td>
+              <td><code>/api/events/:id</code></td>
+              <td>One event with its three tiers and availability</td>
+              <td><span class="status s2">200</span> EventView</td>
+              <td><span class="status s4">404</span> <code>EVENT_NOT_FOUND</code> · <span class="status s5">500</span></td>
+            </tr>
+            <tr>
+              <td><span class="method get">GET</span></td>
+              <td><code>/api/users</code></td>
+              <td>List mock users for the identity picker (sorted by display name)</td>
+              <td><span class="status s2">200</span> array of UserView</td>
+              <td><span class="status s5">500</span> <code>INTERNAL_ERROR</code></td>
+            </tr>
+            <tr>
+              <td><span class="method get">GET</span></td>
+              <td><code>/api/users/:id/bookings</code></td>
+              <td>User's bookings, newest first, max 100, each as BookingResponse</td>
+              <td><span class="status s2">200</span> array of BookingResponse</td>
+              <td><span class="status s4">404</span> <code>USER_NOT_FOUND</code> · <span class="status s5">500</span></td>
+            </tr>
+            <tr>
+              <td><span class="method get">GET</span></td>
+              <td><code>/api/bookings/:id</code></td>
+              <td>One booking: order + items + payment, current statuses</td>
+              <td><span class="status s2">200</span> BookingResponse</td>
+              <td><span class="status s4">404</span> <code>BOOKING_NOT_FOUND</code> · <span class="status s5">500</span></td>
+            </tr>
+            <tr>
+              <td><span class="method post">POST</span></td>
+              <td><code>/api/bookings</code></td>
+              <td><strong>Reserve:</strong> idempotency claim → validate event/tiers → insert PENDING_PAYMENT order, PENDING payment, HELD items → allocate each item's qty across that tier's <code>inventory_buckets</code> (random single-bucket fast path, split fallback) with <code>booking_allocations</code> → return reservation + <code>paymentUrl</code></td>
+              <td><span class="status s2">201</span> BookingResponse (<code>PENDING_PAYMENT</code>)</td>
+              <td><span class="status s4">400 · 404 · 409 · 422</span> · <span class="status s5">500</span></td>
+            </tr>
+            <tr>
+              <td><span class="method post">POST</span></td>
+              <td><code>/api/bookings/:id/payment</code></td>
+              <td><strong>Pay:</strong> ownership check → claim payment <code>PENDING → PROCESSING</code> → simulated charge outside tx → confirm / release / compensate; state-idempotent</td>
+              <td><span class="status s2">200</span> BookingResponse (<code>PAID</code>)</td>
+              <td><span class="status s4">400 · 402 · 403 · 404 · 409 · 410</span> · <span class="status s5">500</span></td>
+            </tr>
+            <tr>
+              <td><span class="method opt">OPTIONS</span></td>
+              <td>any route</td>
+              <td>CORS preflight handled by middleware before routing</td>
+              <td><span class="status s2">204</span> empty body + CORS headers</td>
+              <td>—</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout info">
+        <span class="label">Read path is read-only</span>
+        Every GET route only runs SELECT queries (via GORM); none of them reserve, expire or modify ticket counters. State changes happen only through the two POST routes (reserve, then pay), the background hold reaper, and the <code>seed -reset</code> CLI.
+      </div>
+    </section>
+
+    <!-- 03 Error codes -->
+    <section class="doc-section" id="a3">
+      <h2><span class="num">03</span> Error envelope &amp; complete code reference</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>HTTP</th><th>Code</th><th>Routes</th><th>When it happens</th><th>Message (server)</th></tr></thead>
+          <tbody>
+            <tr><td><span class="status s4">400</span></td><td><code>INVALID_REQUEST</code></td><td>POST bookings · POST payment</td><td>Malformed JSON (creation body rules: missing/malformed <code>eventId</code>, empty items, &gt;20 items, missing/malformed <code>tierId</code>, duplicate tierId, qty ≤ 0; payment body must be JSON when present)</td><td>Varies by cause (e.g. "Quantity must be a positive integer.")</td></tr>
+            <tr><td><span class="status s4">400</span></td><td><code>USER_REQUIRED</code></td><td>POST bookings · POST payment</td><td><code>X-User-Id</code> header missing/blank</td><td>"X-User-Id header is required (mock identity)."</td></tr>
+            <tr><td><span class="status s4">400</span></td><td><code>INVALID_USER_ID</code></td><td>POST bookings · POST payment</td><td><code>X-User-Id</code> is not a UUID</td><td>"X-User-Id must be a valid UUID."</td></tr>
+            <tr><td><span class="status s4">400</span></td><td><code>IDEMPOTENCY_KEY_REQUIRED</code></td><td>POST bookings</td><td><code>Idempotency-Key</code> header missing/blank</td><td>"Idempotency-Key header is required."</td></tr>
+            <tr><td><span class="status s4">400</span></td><td><code>INVALID_IDEMPOTENCY_KEY</code></td><td>POST bookings</td><td><code>Idempotency-Key</code> longer than 128 chars</td><td>"Idempotency-Key must be at most 128 characters."</td></tr>
+            <tr><td><span class="status s4">400</span></td><td><code>INVALID_TIER</code></td><td>POST bookings</td><td>One or more <code>tierId</code>s do not exist</td><td>"One or more ticket tiers were not found."</td></tr>
+            <tr><td><span class="status s4">400</span></td><td><code>QUANTITY_LIMIT_EXCEEDED</code></td><td>POST bookings</td><td>Requested <code>qty</code> for a tier &gt; that tier's <code>max_per_order</code> (seed default 6)</td><td>"At most 6 tickets per order for General Admission."</td></tr>
+            <tr><td><span class="status s4">402</span></td><td><code>PAYMENT_FAILED</code></td><td>POST payment</td><td>Simulated payment declined (<code>paymentToken</code> = <code>fail</code>/<code>declined</code>/<code>failure</code>); hold released, or replay on an already PAYMENT_FAILED booking</td><td>"Payment was declined (simulated)."</td></tr>
+            <tr><td><span class="status s4">403</span></td><td><code>FORBIDDEN</code></td><td>POST payment</td><td><code>X-User-Id</code> is not the owner of the booking</td><td>"Booking belongs to another user."</td></tr>
+            <tr><td><span class="status s4">404</span></td><td><code>EVENT_NOT_FOUND</code></td><td>GET event · POST bookings</td><td>Event id does not exist (GET also treats malformed id as not found)</td><td>"Event not found."</td></tr>
+            <tr><td><span class="status s4">404</span></td><td><code>USER_NOT_FOUND</code></td><td>POST bookings · GET user bookings</td><td>Valid UUID but no such mock user (GET also returns this for malformed id)</td><td>"Unknown mock user."</td></tr>
+            <tr><td><span class="status s4">404</span></td><td><code>BOOKING_NOT_FOUND</code></td><td>GET booking · POST payment</td><td>Booking id does not exist (or is not a UUID)</td><td>"Booking not found."</td></tr>
+            <tr><td><span class="status s4">409</span></td><td><code>SOLD_OUT</code></td><td>POST bookings</td><td>Bucket allocation could not satisfy the total requested qty (no bucket or combination had enough remaining); whole reservation rolled back</td><td>"Not enough tickets remaining."</td></tr>
+            <tr><td><span class="status s4">409</span></td><td><code>IDEMPOTENCY_IN_PROGRESS</code></td><td>POST bookings</td><td>A creation request with the same user + key is still running and did not finish within the 1.5s poll window</td><td>"A request with this Idempotency-Key is still processing. Retry shortly."</td></tr>
+            <tr><td><span class="status s4">409</span></td><td><code>PAYMENT_IN_PROGRESS</code></td><td>POST payment</td><td>Another payment attempt owns the claim and did not finish within the 1.5s poll window</td><td>"A payment for this booking is already in progress. Retry shortly."</td></tr>
+            <tr><td><span class="status s4">409</span></td><td><code>BOOKING_NOT_PAYABLE</code></td><td>POST payment</td><td>Booking is in a state that cannot be paid (e.g. CANCELLED)</td><td>"Booking can no longer be paid."</td></tr>
+            <tr><td><span class="status s4">410</span></td><td><code>HOLD_EXPIRED</code></td><td>POST payment</td><td>Hold expired before payment (released, no charge, payment VOIDED) or during the charge before confirm (items EXPIRED, payment REFUNDED)</td><td>"Your reservation expired before payment was completed." (adds "Any charge was refunded." when compensation refunded a charge)</td></tr>
+            <tr><td><span class="status s4">422</span></td><td><code>IDEMPOTENCY_KEY_REUSED</code></td><td>POST bookings</td><td>Same user + key used again with a different request payload (hash mismatch)</td><td>"Idempotency-Key was already used with a different request payload."</td></tr>
+            <tr><td><span class="status s5">500</span></td><td><code>INTERNAL_ERROR</code></td><td>All except preflight</td><td>Unexpected DB/infrastructure error; details are logged server-side only</td><td>"Unexpected server error."</td></tr>
+            <tr><td><span class="status s5">503</span></td><td><code>DATABASE_UNAVAILABLE</code></td><td>GET /healthz</td><td>Database ping failed</td><td>"Database is not reachable."</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warn">
+        <span class="label">Validation order matters on POST /api/bookings</span>
+        Reserve: JSON decode → <code>X-User-Id</code> presence → UUID format → <code>Idempotency-Key</code> presence → key length → body normalization/validation → user existence → reservation transaction (idempotency replay/in-progress first, then event → tiers → quantity limits → sold out) → snapshot <code>201 PENDING_PAYMENT</code>. Pay: JSON body (optional) → <code>X-User-Id</code> presence/UUID → booking id UUID → load booking (404) → owner check (403) → terminal-state branch → payment claim + hold check → charge → confirm/release/compensate.
+      </div>
+    </section>
+
+    <!-- 04 Models & statuses -->
+    <section class="doc-section" id="a4">
+      <h2><span class="num">04</span> Response models &amp; statuses</h2>
+
+      <h3>EventView</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td>string (uuid)</td><td>Event id</td></tr>
+            <tr><td><code>slug</code></td><td>string</td><td>e.g. <code>midnight-sky-tour</code></td></tr>
+            <tr><td><code>name</code></td><td>string</td><td>Display name</td></tr>
+            <tr><td><code>venue</code></td><td>string</td><td>e.g. <code>Summit Arena</code></td></tr>
+            <tr><td><code>startsAt</code></td><td>string (RFC 3339 UTC)</td><td>Instant of the event</td></tr>
+            <tr><td><code>timezone</code></td><td>string (IANA)</td><td>Venue timezone for local rendering</td></tr>
+            <tr><td><code>currency</code></td><td>string</td><td>Always <code>"USD"</code></td></tr>
+            <tr><td><code>capacity</code></td><td>integer</td><td>Sum of tier capacities (650 seeded: 50 + 100 + 500)</td></tr>
+            <tr><td><code>remaining</code></td><td>integer</td><td>Sum of every tier's remaining (<code>SUM(inventory_buckets.remaining)</code> for the event)</td></tr>
+            <tr><td><code>soldOut</code></td><td>boolean</td><td><code>remaining &lt;= 0</code></td></tr>
+            <tr><td><code>tiers</code></td><td>TierView[]</td><td>Global tiers ordered by <code>sort_order</code>: VIP, Front Row, GA</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>TierView</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td>string (uuid)</td><td>Use as <code>items[].tierId</code> in POST</td></tr>
+            <tr><td><code>code</code></td><td>string</td><td><code>VIP</code> · <code>FRONT_ROW</code> · <code>GA</code></td></tr>
+            <tr><td><code>name</code></td><td>string</td><td><code>VIP</code> · <code>Front Row</code> · <code>General Admission</code></td></tr>
+            <tr><td><code>priceCents</code></td><td>integer</td><td>10000 · 5000 · 1000 (seed)</td></tr>
+            <tr><td><code>capacity</code></td><td>integer</td><td>Tier quota: VIP 50 · Front Row 100 · GA 500</td></tr>
+            <tr><td><code>remaining</code></td><td>integer</td><td>Available in this tier for the event: <code>SUM(inventory_buckets.remaining)</code> where <code>tier_id = tier</code></td></tr>
+            <tr><td><code>maxPerOrder</code></td><td>integer</td><td>Server-enforced per-tier quantity cap for one booking</td></tr>
+            <tr><td><code>soldOut</code></td><td>boolean</td><td><code>remaining &lt;= 0</code> for this tier</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>UserView</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td>string (uuid)</td><td>Send as <code>X-User-Id</code></td></tr>
+            <tr><td><code>displayName</code></td><td>string</td><td>Mock identity name</td></tr>
+            <tr><td><code>timezone</code></td><td>string</td><td>IANA timezone for local display</td></tr>
+            <tr><td><code>countryCode</code></td><td>string (optional)</td><td>2-letter code; omitted if null</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>BookingResponse</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td>string (uuid)</td><td>Order id</td></tr>
+            <tr><td><code>userId</code></td><td>string (uuid)</td><td>Who booked</td></tr>
+            <tr><td><code>eventId</code></td><td>string (uuid)</td><td>Event</td></tr>
+            <tr><td><code>status</code></td><td>string</td><td><code>PENDING_PAYMENT</code> · <code>PAID</code> · <code>PAYMENT_FAILED</code> · <code>EXPIRED</code> · <code>CANCELLED</code></td></tr>
+            <tr><td><code>totalCents</code></td><td>integer</td><td>Server-computed Σ <code>lineTotalCents</code></td></tr>
+            <tr><td><code>currency</code></td><td>string</td><td><code>"USD"</code></td></tr>
+            <tr><td><code>expiresAt</code></td><td>string (RFC 3339 UTC)</td><td>Payment/hold deadline (created + 10 min, DB clock)</td></tr>
+            <tr><td><code>paidAt</code></td><td>string (optional)</td><td>Present when PAID — DB <code>now()</code> at confirm</td></tr>
+            <tr><td><code>createdAt</code></td><td>string (RFC 3339 UTC)</td><td>Reservation time</td></tr>
+            <tr><td><code>items</code></td><td>BookingItemResponse[]</td><td>Ordered by tier sort order</td></tr>
+            <tr><td><code>payment</code></td><td>PaymentResponse (optional)</td><td>Present for every created order</td></tr>
+            <tr><td><code>paymentUrl</code></td><td>string (optional)</td><td>Present only while <code>PENDING_PAYMENT</code>: <code>/api/bookings/&lt;id&gt;/payment</code> — redirect the user to the payment step</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>BookingItemResponse</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>tierId</code></td><td>string (uuid)</td><td>Tier reference</td></tr>
+            <tr><td><code>tierCode</code></td><td>string</td><td><code>VIP</code> · <code>FRONT_ROW</code> · <code>GA</code></td></tr>
+            <tr><td><code>tierName</code></td><td>string</td><td>Display name</td></tr>
+            <tr><td><code>qty</code></td><td>integer</td><td>Quantity for this tier</td></tr>
+            <tr><td><code>unitPriceCents</code></td><td>integer</td><td>Price snapshot at reserve</td></tr>
+            <tr><td><code>lineTotalCents</code></td><td>integer</td><td>Database-generated <code>qty * unit_price_cents</code></td></tr>
+            <tr><td><code>status</code></td><td>string</td><td><code>HELD</code> · <code>CONFIRMED</code> · <code>RELEASED</code> · <code>EXPIRED</code></td></tr>
+            <tr><td><code>expiresAt</code></td><td>string (optional)</td><td>Hold expiry timestamp</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>PaymentResponse</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>status</code></td><td>string</td><td><code>PENDING</code> · <code>PROCESSING</code> · <code>SUCCEEDED</code> · <code>FAILED</code> · <code>VOIDED</code> · <code>REFUNDED</code></td></tr>
+            <tr><td><code>provider</code></td><td>string</td><td>Always <code>"simulated"</code></td></tr>
+            <tr><td><code>providerRef</code></td><td>string (optional)</td><td><code>sim_&lt;orderId&gt;</code> — idempotent charge reference</td></tr>
+            <tr><td><code>failureReason</code></td><td>string (optional)</td><td>Present when status is <code>FAILED</code> (e.g. "Simulated card decline")</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>State machines &amp; what each status means</h3>
+      <div class="grid-2">
+        <div class="card">
+          <span class="tag">orders.status</span>
+          <h4>PENDING_PAYMENT → PAID / PAYMENT_FAILED / EXPIRED</h4>
+          <p><code>PENDING_PAYMENT</code> exists briefly between reserve and finalize (and if a process crashes mid-request, until the reaper expires it). <code>PAID</code> requires <code>paid_at</code>. <code>PAYMENT_FAILED</code> means the simulated decline released the hold. <code>EXPIRED</code> means the 10-minute hold elapsed before confirmation. <code>CANCELLED</code> is reserved for future manual cancellation.</p>
+        </div>
+        <div class="card">
+          <span class="tag">order_items.status (the hold)</span>
+          <h4>HELD → CONFIRMED | RELEASED | EXPIRED</h4>
+          <p><code>HELD</code> = reservation; inventory is already decremented. <code>CONFIRMED</code> = paid and kept (counter unchanged). <code>RELEASED</code> = payment failed/cancelled; counter incremented back once. <code>EXPIRED</code> = TTL elapsed; counter incremented back once. Transitions are conditional, so each item can leave <code>HELD</code> only once.</p>
+        </div>
+        <div class="card">
+          <span class="tag">payments.status</span>
+          <h4>PENDING → PROCESSING → SUCCEEDED | FAILED | REFUNDED · PENDING → VOIDED</h4>
+          <p><code>PENDING</code> = reservation created, not yet charged. <code>PROCESSING</code> = one payment request claimed the attempt (prevents concurrent double-charge). <code>SUCCEEDED</code> = confirmed with <code>provider_ref</code>. <code>FAILED</code> = declined with <code>failure_reason</code>. <code>VOIDED</code> = reservation expired before any charge. <code>REFUNDED</code> = charged, but the hold expired before confirm (compensated), or reaper found a PROCESSING payment on an expired order.</p>
+        </div>
+        <div class="card">
+          <span class="tag">idempotency_keys.status</span>
+          <h4>IN_PROGRESS → COMPLETED</h4>
+          <p><code>IN_PROGRESS</code> is claimed at the start of the reservation transaction. <code>COMPLETED</code> stores the HTTP status + JSON body snapshot (<code>response_status</code>, <code>response_body</code>) used to replay any retry with the same key and payload. Retention field <code>expires_at</code> defaults to 24h.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Routes -->
+    <section class="doc-section" id="r-health">
+      <div class="route-head">
+        <span class="method get">GET</span>
+        <h2><span class="route-path">/healthz</span></h2>
+        <span class="pill">no headers</span>
+      </div>
+      <p><strong>What it does:</strong> liveness/readiness probe. Calls <code>sql.DB.PingContext</code> on the Postgres connection pool. No database tables are read or written.</p>
+      <div class="grid-2">
+        <div>
+          <h3>Responses</h3>
+          <ul>
+            <li><span class="status s2">200</span> <code>{"status":"ok"}</code> — database reachable</li>
+            <li><span class="status s5">503</span> <code>DATABASE_UNAVAILABLE</code> — ping failed</li>
+          </ul>
+        </div>
+        <div>
+          <div class="codeblock"><p class="cap">200 OK</p><button class="copy" type="button">Copy</button><pre>{"status":"ok"}</pre></div>
+        </div>
+      </div>
+      <div class="codeblock"><p class="cap">curl</p><button class="copy" type="button">Copy</button><pre>curl -i http://localhost:8080/healthz</pre></div>
+    </section>
+
+    <section class="doc-section" id="r-events">
+      <div class="route-head">
+        <span class="method get">GET</span>
+        <h2><span class="route-path">/api/events</span></h2>
+        <span class="pill">no headers</span>
+      </div>
+      <p><strong>What it does:</strong> lists all events ordered by <code>starts_at ASC</code>, each with tiers ordered by <code>sort_order</code> and per-tier <code>capacity</code>/<code>remaining</code>/<code>soldOut</code> (plus event totals summed across tiers). Tiers are global (<code>ticket_tiers</code> has no <code>event_id</code>); each event×tier has 4 <code>inventory_buckets</code>. Three queries serve the whole list: events, tiers, and bucket sums grouped by <code>(event_id, tier_id)</code>.</p>
+      <h3>Response — array of EventView</h3>
+      <div class="grid-2">
+        <div>
+          <ul>
+            <li><span class="status s2">200</span> array (<code>[]</code> when no events seeded)</li>
+            <li><span class="status s5">500</span> <code>INTERNAL_ERROR</code></li>
+          </ul>
+        </div>
+        <div>
+          <p style="font-size:13px;color:var(--muted);margin:0">Per-tier remaining = <code>SUM(inventory_buckets.remaining)</code> for that event×tier; event remaining = sum across tiers; <code>soldOut</code> = <code>remaining &lt;= 0</code>.</p>
+        </div>
+      </div>
+      <div class="codeblock"><p class="cap">200 OK — seeded event</p><button class="copy" type="button">Copy</button><pre>[
+  {
+    "id": "10000000-0000-4000-8000-000000000001",
+    "slug": "midnight-sky-tour",
+    "name": "Midnight Sky Tour — Live in Concert",
+    "venue": "Summit Arena",
+    "startsAt": "2026-07-18T23:30:00Z",
+    "timezone": "America/New_York",
+    "currency": "USD",
+    "capacity": 650,
+    "remaining": 650,
+    "soldOut": false,
+    "tiers": [
+      { "id": "30000000-0000-4000-8000-000000000001", "code": "VIP",       "name": "VIP",               "priceCents": 10000, "capacity": 50,  "remaining": 50,  "maxPerOrder": 6, "soldOut": false },
+      { "id": "30000000-0000-4000-8000-000000000002", "code": "FRONT_ROW", "name": "Front Row",         "priceCents": 5000,  "capacity": 100, "remaining": 100, "maxPerOrder": 6, "soldOut": false },
+      { "id": "30000000-0000-4000-8000-000000000003", "code": "GA",        "name": "General Admission", "priceCents": 1000,  "capacity": 500, "remaining": 500, "maxPerOrder": 6, "soldOut": false }
+    ]
+  }
+]</pre></div>
+      <div class="codeblock"><p class="cap">curl</p><button class="copy" type="button">Copy</button><pre>curl -s http://localhost:8080/api/events | jq .</pre></div>
+    </section>
+
+    <section class="doc-section" id="r-event">
+      <div class="route-head">
+        <span class="method get">GET</span>
+        <h2><span class="route-path">/api/events/:id</span></h2>
+        <span class="pill">path param · event UUID</span>
+      </div>
+      <p><strong>What it does:</strong> returns one EventView by id, including its tiers and live availability. Malformed UUIDs are treated as not found (the service avoids sending invalid uuid syntax to Postgres).</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Param</th><th>Location</th><th>Type</th><th>Rules</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td>path</td><td>string</td><td>Event UUID. Malformed or unknown → <code>404 EVENT_NOT_FOUND</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>Responses</h3>
+      <ul>
+        <li><span class="status s2">200</span> EventView object (same fields as an element of <code>/api/events</code>)</li>
+        <li><span class="status s4">404</span> <code>{"error":{"code":"EVENT_NOT_FOUND","message":"Event not found."}}</code></li>
+        <li><span class="status s5">500</span> <code>INTERNAL_ERROR</code></li>
+      </ul>
+      <div class="codeblock"><p class="cap">curl</p><button class="copy" type="button">Copy</button><pre>curl -s http://localhost:8080/api/events/10000000-0000-4000-8000-000000000001 | jq .</pre></div>
+      <div class="codeblock"><p class="cap">404 Not Found</p><button class="copy" type="button">Copy</button><pre>{
+  "error": { "code": "EVENT_NOT_FOUND", "message": "Event not found." }
+}</pre></div>
+    </section>
+
+    <section class="doc-section" id="r-users">
+      <div class="route-head">
+        <span class="method get">GET</span>
+        <h2><span class="route-path">/api/users</span></h2>
+        <span class="pill">no headers</span>
+      </div>
+      <p><strong>What it does:</strong> lists mock users for the client-side identity picker, ordered by <code>display_name ASC</code>. No user management endpoints exist (assignment explicitly says mock users, no auth).</p>
+      <h3>Responses</h3>
+      <ul>
+        <li><span class="status s2">200</span> array of UserView</li>
+        <li><span class="status s5">500</span> <code>INTERNAL_ERROR</code></li>
+      </ul>
+      <div class="codeblock"><p class="cap">200 OK</p><button class="copy" type="button">Copy</button><pre>[
+  { "id": "20000000-0000-4000-8000-000000000001", "displayName": "Ava Chen",       "timezone": "America/New_York",   "countryCode": "US" },
+  { "id": "20000000-0000-4000-8000-000000000002", "displayName": "Kenji Sato",     "timezone": "Asia/Tokyo",         "countryCode": "JP" },
+  { "id": "20000000-0000-4000-8000-000000000003", "displayName": "Zanele Dlamini", "timezone": "Africa/Johannesburg","countryCode": "ZA" }
+]</pre></div>
+      <div class="codeblock"><p class="cap">curl</p><button class="copy" type="button">Copy</button><pre>curl -s http://localhost:8080/api/users | jq .</pre></div>
+    </section>
+
+    <section class="doc-section" id="r-user-bookings">
+      <div class="route-head">
+        <span class="method get">GET</span>
+        <h2><span class="route-path">/api/users/:id/bookings</span></h2>
+        <span class="pill">path param · user UUID</span>
+      </div>
+      <p><strong>What it does:</strong> returns the given mock user's bookings, newest first, up to 100. Each entry is a full BookingResponse (order + items + payment) built per order. Useful for a "My bookings" screen after switching the mock user.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Param</th><th>Location</th><th>Type</th><th>Rules</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td>path</td><td>string</td><td>User UUID. Malformed or unknown → <code>404 USER_NOT_FOUND</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>Responses</h3>
+      <ul>
+        <li><span class="status s2">200</span> array of BookingResponse — <code>[]</code> when the user has no bookings yet</li>
+        <li><span class="status s4">404</span> <code>USER_NOT_FOUND</code> — "Unknown mock user."</li>
+        <li><span class="status s5">500</span> <code>INTERNAL_ERROR</code></li>
+      </ul>
+      <p>Ordering: <code>SELECT id FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 100</code>. Includes orders in every state: <code>PAID</code>, <code>PAYMENT_FAILED</code>, <code>EXPIRED</code>, even transient <code>PENDING_PAYMENT</code>.</p>
+      <div class="codeblock"><p class="cap">curl</p><button class="copy" type="button">Copy</button><pre>curl -s http://localhost:8080/api/users/20000000-0000-4000-8000-000000000001/bookings | jq .</pre></div>
+    </section>
+
+    <section class="doc-section" id="r-booking">
+      <div class="route-head">
+        <span class="method get">GET</span>
+        <h2><span class="route-path">/api/bookings/:id</span></h2>
+        <span class="pill">path param · order UUID</span>
+      </div>
+      <p><strong>What it does:</strong> returns one booking by order id with its current state: order status, every line item including hold/line status, and its payment. Use it after <code>POST</code> or to poll a booking. Malformed UUIDs are treated as not found.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Param</th><th>Location</th><th>Type</th><th>Rules</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td>path</td><td>string</td><td>Order UUID. Malformed or unknown → <code>404 BOOKING_NOT_FOUND</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>Responses</h3>
+      <ul>
+        <li><span class="status s2">200</span> BookingResponse</li>
+        <li><span class="status s4">404</span> <code>BOOKING_NOT_FOUND</code> — "Booking not found."</li>
+        <li><span class="status s5">500</span> <code>INTERNAL_ERROR</code></li>
+      </ul>
+      <div class="codeblock"><p class="cap">curl</p><button class="copy" type="button">Copy</button><pre>curl -s http://localhost:8080/api/bookings/&lt;order-id&gt; | jq .</pre></div>
+      <p style="font-size:13px;color:var(--muted)">The response shape is identical to the <code>201</code> body of <code>POST /api/bookings</code> — see the example in the next section.</p>
+    </section>
+
+    <!-- POST booking -->
+<section class="doc-section" id="r-create">
+      <div class="route-head">
+        <span class="method post">POST</span>
+        <h2><span class="route-path">/api/bookings</span></h2>
+        <span class="pill req">X-User-Id</span>
+        <span class="pill req">Idempotency-Key</span>
+        <span class="pill">Content-Type: application/json</span>
+        <span class="pill">RESERVE ONLY — no charge</span>
+      </div>
+      <p><strong>What it does (step 1 of 2):</strong> reserves tickets for the mock user and creates a <code>PENDING_PAYMENT</code> booking with <code>HELD</code> items and a <code>PENDING</code> payment record. Inventory is decremented immediately in the requested tier's <code>inventory_buckets</code> (with a <code>booking_allocations</code> record per item); the hold expires after 10 minutes (DB clock). <strong>No payment is charged here.</strong> The response includes <code>paymentUrl</code> — the client redirects/calls <code>POST /api/bookings/:id/payment</code> next.</p>
+
+      <h3>Request headers</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Header</th><th>Required</th><th>Rules / errors</th></tr></thead>
+          <tbody>
+            <tr><td><code>Content-Type</code></td><td><span class="pill req">required</span></td><td><code>application/json</code></td></tr>
+            <tr><td><code>X-User-Id</code></td><td><span class="pill req">required</span></td><td>Mock user UUID. Blank → <code>400 USER_REQUIRED</code>; malformed → <code>400 INVALID_USER_ID</code>; unknown valid UUID → <code>404 USER_NOT_FOUND</code></td></tr>
+            <tr><td><code>Idempotency-Key</code></td><td><span class="pill req">required</span></td><td>1–128 chars, trimmed. Blank → <code>400 IDEMPOTENCY_KEY_REQUIRED</code>; too long → <code>400 INVALID_IDEMPOTENCY_KEY</code>. Scope is per user. Same key + same body replays the stored <code>201</code> reservation snapshot; different body → <code>422</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Request body schema</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Rules</th></tr></thead>
+          <tbody>
+            <tr><td><code>eventId</code></td><td>string (uuid)</td><td><span class="pill req">required</span></td><td>Blank/malformed → <code>INVALID_REQUEST</code>; not found → <code>404 EVENT_NOT_FOUND</code></td></tr>
+            <tr><td><code>items</code></td><td>array of objects</td><td><span class="pill req">required</span></td><td>1–20 entries. Empty or &gt;20 → <code>400 INVALID_REQUEST</code></td></tr>
+            <tr><td><code>items[].tierId</code></td><td>string (uuid)</td><td><span class="pill req">required</span></td><td>Unique per request; missing/malformed/duplicate → <code>400 INVALID_REQUEST</code>; valid but tier not found → <code>400 INVALID_TIER</code></td></tr>
+            <tr><td><code>items[].qty</code></td><td>integer</td><td><span class="pill req">required</span></td><td>Must be &gt; 0 (<code>INVALID_REQUEST</code>); must be ≤ tier's <code>max_per_order</code> (<code>400 QUANTITY_LIMIT_EXCEEDED</code>). Total qty across tiers must fit the event's combined bucket remaining or <code>409 SOLD_OUT</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="codeblock"><p class="cap">Request body (multi-tier example)</p><button class="copy" type="button">Copy</button><pre>{
+  "eventId": "10000000-0000-4000-8000-000000000001",
+  "items": [
+    { "tierId": "30000000-0000-4000-8000-000000000001", "qty": 2 },
+    { "tierId": "30000000-0000-4000-8000-000000000003", "qty": 3 }
+  ]
+}</pre></div>
+
+      <h3>Responses</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Status</th><th>Body</th><th>Meaning / when</th></tr></thead>
+          <tbody>
+            <tr><td><span class="status s2">201</span></td><td>BookingResponse</td><td>Reserved: order <code>PENDING_PAYMENT</code>, items <code>HELD</code>, payment <code>PENDING</code>, <code>paymentUrl</code> set. Also returned on replay of a creation key</td></tr>
+            <tr><td><span class="status s4">400</span></td><td>error envelope</td><td><code>INVALID_REQUEST</code>, <code>USER_REQUIRED</code>, <code>INVALID_USER_ID</code>, <code>IDEMPOTENCY_KEY_REQUIRED</code>, <code>INVALID_IDEMPOTENCY_KEY</code>, <code>INVALID_TIER</code>, <code>QUANTITY_LIMIT_EXCEEDED</code>. Nothing reserved; tx rolled back</td></tr>
+            <tr><td><span class="status s4">404</span></td><td>error envelope</td><td><code>EVENT_NOT_FOUND</code> or <code>USER_NOT_FOUND</code></td></tr>
+            <tr><td><span class="status s4">409</span></td><td>error envelope</td><td><code>SOLD_OUT</code> (bucket allocation could not satisfy total qty; whole reservation rolled back) or <code>IDEMPOTENCY_IN_PROGRESS</code> (concurrent creation with same key still running after 1.5s poll)</td></tr>
+            <tr><td><span class="status s4">422</span></td><td>error envelope</td><td><code>IDEMPOTENCY_KEY_REUSED</code>: same user + key, different creation payload</td></tr>
+            <tr><td><span class="status s5">500</span></td><td>error envelope</td><td><code>INTERNAL_ERROR</code>: unexpected server/DB failure</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>201 response body — reservation example</h3>
+      <div class="codeblock"><p class="cap">201 Created — PENDING_PAYMENT reservation (2 VIP + 3 GA = 23000 cents); redirect the user to paymentUrl</p><button class="copy" type="button">Copy</button><pre>{
+  "id": "b69ca56c-5df0-40b1-b3b8-0671e5a5a18a",
+  "userId": "20000000-0000-4000-8000-000000000001",
+  "eventId": "10000000-0000-4000-8000-000000000001",
+  "status": "PENDING_PAYMENT",
+  "totalCents": 23000,
+  "currency": "USD",
+  "expiresAt": "2026-07-18T23:40:00.607210Z",
+  "createdAt": "2026-07-18T23:30:00.607210Z",
+  "items": [
+    { "tierId": "30000000-0000-4000-8000-000000000001", "tierCode": "VIP", "tierName": "VIP", "qty": 2, "unitPriceCents": 10000, "lineTotalCents": 20000, "status": "HELD", "expiresAt": "2026-07-18T23:40:00.607210Z" },
+    { "tierId": "30000000-0000-4000-8000-000000000003", "tierCode": "GA",  "tierName": "General Admission", "qty": 3, "unitPriceCents": 1000, "lineTotalCents": 3000, "status": "HELD", "expiresAt": "2026-07-18T23:40:00.607210Z" }
+  ],
+  "payment": {
+    "status": "PENDING",
+    "provider": "simulated"
+  },
+  "paymentUrl": "/api/bookings/b69ca56c-5df0-40b1-b3b8-0671e5a5a18a/payment"
+}</pre></div>
+
+      <h3>Error response examples</h3>
+      <div class="grid-2">
+        <div>
+          <div class="codeblock"><p class="cap">409 SOLD_OUT</p><button class="copy" type="button">Copy</button><pre>{
+  "error": {
+    "code": "SOLD_OUT",
+    "message": "Not enough tickets remaining."
+  }
+}</pre></div>
+        </div>
+        <div>
+          <div class="codeblock"><p class="cap">422 IDEMPOTENCY_KEY_REUSED</p><button class="copy" type="button">Copy</button><pre>{
+  "error": {
+    "code": "IDEMPOTENCY_KEY_REUSED",
+    "message": "Idempotency-Key was already used with a different request payload."
+  }
+}</pre></div>
+        </div>
+      </div>
+
+      <h3>Examples with curl</h3>
+      <div class="codeblock"><p class="cap">Reserve (no payment token here)</p><button class="copy" type="button">Copy</button><pre>curl -i -X POST http://localhost:8080/api/bookings \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: 20000000-0000-4000-8000-000000000001' \
+  -H 'Idempotency-Key: booking-demo-1' \
+  -d '{
+    "eventId": "10000000-0000-4000-8000-000000000001",
+    "items": [
+      { "tierId": "30000000-0000-4000-8000-000000000001", "qty": 2 },
+      { "tierId": "30000000-0000-4000-8000-000000000003", "qty": 3 }
+    ]
+  }'</pre></div>
+      <div class="codeblock"><p class="cap">Replay — same user, same key, same payload returns the stored 201 reservation snapshot</p><button class="copy" type="button">Copy</button><pre>curl -i -X POST http://localhost:8080/api/bookings \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: 20000000-0000-4000-8000-000000000001' \
+  -H 'Idempotency-Key: booking-demo-1' \
+  -d '{
+    "eventId": "10000000-0000-4000-8000-000000000001",
+    "items": [
+      { "tierId": "30000000-0000-4000-8000-000000000001", "qty": 2 },
+      { "tierId": "30000000-0000-4000-8000-000000000003", "qty": 3 }
+    ]
+  }'</pre></div>
+    </section>
+
+    <!-- PAY booking -->
+    <section class="doc-section" id="r-pay">
+      <div class="route-head">
+        <span class="method post">POST</span>
+        <h2><span class="route-path">/api/bookings/:id/payment</span></h2>
+        <span class="pill req">X-User-Id (owner)</span>
+        <span class="pill opt">body optional</span>
+        <span class="pill">state-idempotent</span>
+      </div>
+      <p><strong>What it does (step 2 of 2):</strong> attempts payment for a reserved booking. Only the booking owner may pay. The endpoint claims the booking's single payment record (<code>PENDING → PROCESSING</code>), checks the hold is still valid, calls the simulated provider outside the database transaction, then either confirms the booking (<code>200 PAID</code>), releases the hold on decline (<code>402</code>), or expires/refunds on an expiry race (<code>410</code>). Calling it on a terminal booking is safe and returns that booking's current outcome (no second charge).</p>
+
+      <h3>Path parameter &amp; headers</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Param / header</th><th>Required</th><th>Rules / errors</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code> (path)</td><td><span class="pill req">required</span></td><td>Booking/order UUID. Malformed or unknown → <code>404 BOOKING_NOT_FOUND</code></td></tr>
+            <tr><td><code>X-User-Id</code></td><td><span class="pill req">required</span></td><td>Missing → <code>400 USER_REQUIRED</code>; malformed → <code>400 INVALID_USER_ID</code>; valid but not the booking owner → <code>403 FORBIDDEN</code></td></tr>
+            <tr><td><code>Content-Type</code></td><td><span class="pill opt">optional</span></td><td><code>application/json</code> when a body is sent; an empty body means simulated success</td></tr>
+            <tr><td><code>Idempotency-Key</code></td><td><span class="pill opt">not needed</span></td><td>Payment is idempotent by booking state: one payment row per order; a concurrent attempt polls for the winner's result. (Creation keys do not apply to this route.)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Request body (optional)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Rules</th></tr></thead>
+          <tbody>
+            <tr><td><code>paymentToken</code></td><td>string</td><td>Omitted or any value → simulated success. <code>fail</code>, <code>declined</code>, <code>failure</code> (case-insensitive, trimmed) → simulated decline (<code>402</code>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="codeblock"><p class="cap">Request body examples</p><button class="copy" type="button">Copy</button><pre>{}                               // success
+{ "paymentToken": "sim_ok" }     // success
+{ "paymentToken": "fail" }       // simulated decline -> 402</pre></div>
+
+      <h3>State behaviour</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Booking status before call</th><th>What happens</th><th>Response</th></tr></thead>
+          <tbody>
+            <tr><td><code>PENDING_PAYMENT</code>, hold valid, charge succeeds</td><td>Claim <code>PENDING → PROCESSING</code>; charge; items <code>HELD → CONFIRMED</code>, order <code>PAID</code> + <code>paid_at</code>, payment <code>SUCCEEDED</code> + <code>provider_ref</code>, outbox <code>order.paid</code></td><td><span class="status s2">200</span> BookingResponse</td></tr>
+            <tr><td><code>PENDING_PAYMENT</code>, simulated decline</td><td>Items <code>RELEASED</code>, allocated buckets restored once via <code>booking_allocations</code>, order <code>PAYMENT_FAILED</code>, payment <code>FAILED</code> + <code>failure_reason</code>, outbox <code>order.payment_failed</code></td><td><span class="status s4">402</span> <code>PAYMENT_FAILED</code></td></tr>
+            <tr><td><code>PENDING_PAYMENT</code>, hold already expired</td><td>No charge: claim rolled back; items <code>EXPIRED</code>, inventory restored, order <code>EXPIRED</code>, payment <code>VOIDED</code>, outbox <code>order.expired</code></td><td><span class="status s4">410</span> <code>HOLD_EXPIRED</code></td></tr>
+            <tr><td><code>PENDING_PAYMENT</code>, hold expires during charge</td><td>Confirm conditional update affects fewer rows → rollback; items <code>EXPIRED</code>, inventory restored, order <code>EXPIRED</code>, payment <code>REFUNDED</code> + <code>provider_ref</code>, outbox <code>payment.refunded</code> + <code>order.expired</code></td><td><span class="status s4">410</span> <code>HOLD_EXPIRED</code></td></tr>
+            <tr><td><code>PAID</code> (already paid)</td><td>No new charge; returns current booking</td><td><span class="status s2">200</span> BookingResponse (<code>PAID</code>)</td></tr>
+            <tr><td><code>PAYMENT_FAILED</code></td><td>Replays the failure outcome; no state change</td><td><span class="status s4">402</span> <code>PAYMENT_FAILED</code></td></tr>
+            <tr><td><code>EXPIRED</code></td><td>Replays expiry; no state change</td><td><span class="status s4">410</span> <code>HOLD_EXPIRED</code></td></tr>
+            <tr><td>Another request is <code>PROCESSING</code></td><td>Polls up to 1.5s for the winner's terminal state; if still running returns <code>409</code></td><td><span class="status s4">409</span> <code>PAYMENT_IN_PROGRESS</code> (or the winner's 200/402/410)</td></tr>
+            <tr><td><code>CANCELLED</code> / other</td><td>Not payable</td><td><span class="status s4">409</span> <code>BOOKING_NOT_PAYABLE</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Responses</h3>
+      <ul>
+        <li><span class="status s2">200</span> BookingResponse — order <code>PAID</code>, items <code>CONFIRMED</code>, payment <code>SUCCEEDED</code> (no <code>paymentUrl</code>)</li>
+        <li><span class="status s4">400</span> <code>INVALID_REQUEST</code> (malformed JSON body), <code>USER_REQUIRED</code>, <code>INVALID_USER_ID</code></li>
+        <li><span class="status s4">402</span> <code>PAYMENT_FAILED</code> — "Payment was declined (simulated)."</li>
+        <li><span class="status s4">403</span> <code>FORBIDDEN</code> — "Booking belongs to another user."</li>
+        <li><span class="status s4">404</span> <code>BOOKING_NOT_FOUND</code></li>
+        <li><span class="status s4">409</span> <code>PAYMENT_IN_PROGRESS</code> or <code>BOOKING_NOT_PAYABLE</code></li>
+        <li><span class="status s4">410</span> <code>HOLD_EXPIRED</code></li>
+        <li><span class="status s5">500</span> <code>INTERNAL_ERROR</code></li>
+      </ul>
+
+      <h3>200 response body — paid booking example</h3>
+      <div class="codeblock"><p class="cap">200 OK — PAID (paymentUrl removed, paidAt set)</p><button class="copy" type="button">Copy</button><pre>{
+  "id": "b69ca56c-5df0-40b1-b3b8-0671e5a5a18a",
+  "userId": "20000000-0000-4000-8000-000000000001",
+  "eventId": "10000000-0000-4000-8000-000000000001",
+  "status": "PAID",
+  "totalCents": 23000,
+  "currency": "USD",
+  "expiresAt": "2026-07-18T23:40:00.607210Z",
+  "paidAt": "2026-07-18T23:30:12.632166Z",
+  "createdAt": "2026-07-18T23:30:00.607210Z",
+  "items": [
+    { "tierId": "30000000-0000-4000-8000-000000000001", "tierCode": "VIP", "tierName": "VIP", "qty": 2, "unitPriceCents": 10000, "lineTotalCents": 20000, "status": "CONFIRMED", "expiresAt": "2026-07-18T23:40:00.607210Z" },
+    { "tierId": "30000000-0000-4000-8000-000000000003", "tierCode": "GA",  "tierName": "General Admission", "qty": 3, "unitPriceCents": 1000, "lineTotalCents": 3000, "status": "CONFIRMED", "expiresAt": "2026-07-18T23:40:00.607210Z" }
+  ],
+  "payment": {
+    "status": "SUCCEEDED",
+    "provider": "simulated",
+    "providerRef": "sim_b69ca56c-5df0-40b1-b3b8-0671e5a5a18a"
+  }
+}</pre></div>
+
+      <h3>Error response examples</h3>
+      <div class="grid-2">
+        <div>
+          <div class="codeblock"><p class="cap">402 PAYMENT_FAILED</p><button class="copy" type="button">Copy</button><pre>{
+  "error": {
+    "code": "PAYMENT_FAILED",
+    "message": "Payment was declined (simulated)."
+  }
+}</pre></div>
+        </div>
+        <div>
+          <div class="codeblock"><p class="cap">410 HOLD_EXPIRED</p><button class="copy" type="button">Copy</button><pre>{
+  "error": {
+    "code": "HOLD_EXPIRED",
+    "message": "Your reservation expired before payment was completed."
+  }
+}</pre></div>
+        </div>
+        <div>
+          <div class="codeblock"><p class="cap">403 FORBIDDEN</p><button class="copy" type="button">Copy</button><pre>{
+  "error": {
+    "code": "FORBIDDEN",
+    "message": "Booking belongs to another user."
+  }
+}</pre></div>
+        </div>
+        <div>
+          <div class="codeblock"><p class="cap">409 PAYMENT_IN_PROGRESS</p><button class="copy" type="button">Copy</button><pre>{
+  "error": {
+    "code": "PAYMENT_IN_PROGRESS",
+    "message": "A payment for this booking is already in progress. Retry shortly."
+  }
+}</pre></div>
+        </div>
+      </div>
+
+      <h3>Examples with curl</h3>
+      <div class="codeblock"><p class="cap">Pay successfully (empty body)</p><button class="copy" type="button">Copy</button><pre>curl -i -X POST http://localhost:8080/api/bookings/&lt;booking-id&gt;/payment \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: 20000000-0000-4000-8000-000000000001' \
+  -d '{}'</pre></div>
+      <div class="codeblock"><p class="cap">Simulated decline (402) — hold released and inventory restored</p><button class="copy" type="button">Copy</button><pre>curl -i -X POST http://localhost:8080/api/bookings/&lt;booking-id&gt;/payment \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: 20000000-0000-4000-8000-000000000001' \
+  -d '{ "paymentToken": "fail" }'</pre></div>
+    </section>
+
+    
+        <section class="doc-section" id="r-options">
+      <div class="route-head">
+        <span class="method opt">OPTIONS</span>
+        <h2><span class="route-path">any route (CORS preflight)</span></h2>
+        <span class="pill opt">handled by middleware</span>
+      </div>
+      <p><strong>What it does:</strong> the CORS middleware runs before route matching. Any <code>OPTIONS</code> request gets <code>204 No Content</code> and the CORS headers, without reaching a handler or the database.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Response header</th><th>Value</th></tr></thead>
+          <tbody>
+            <tr><td><code>Access-Control-Allow-Origin</code></td><td><code>*</code></td></tr>
+            <tr><td><code>Access-Control-Allow-Headers</code></td><td><code>Content-Type, X-User-Id, Idempotency-Key, X-Request-Id</code></td></tr>
+            <tr><td><code>Access-Control-Expose-Headers</code></td><td><code>X-Request-Id</code></td></tr>
+            <tr><td><code>Access-Control-Allow-Methods</code></td><td><code>GET, POST, OPTIONS</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="codeblock"><p class="cap">curl</p><button class="copy" type="button">Copy</button><pre>curl -i -X OPTIONS http://localhost:8080/api/bookings</pre></div>
+    </section>
+
+    <!-- 05 POST flow -->
+<!-- 05 Flow -->
+    <section class="doc-section" id="a5">
+      <h2><span class="num">05</span> Deep dive — reserve → pay</h2>
+      <p>Two separate HTTP routes and two short database transactions, with the payment call outside the transaction:</p>
+      <div class="grid-2">
+        <div class="card">
+          <span class="tag">Step 1 · POST /api/bookings</span>
+          <h4>Reserve (hold)</h4>
+          <p>Idempotency claim → validate event + tiers + per-order limits → insert order <code>PENDING_PAYMENT</code>, payment <code>PENDING</code>, items <code>HELD</code> (expiry = DB <code>now() + 10 minutes</code>) → for each item allocate qty from that tier's 4 <code>inventory_buckets</code> (random single-bucket atomic decrement fast path; split across that tier's buckets in <code>bucket_no</code> order if fragmented), recording takes in <code>booking_allocations</code> → store <code>201</code> snapshot → return booking with <code>paymentUrl</code>. No provider call.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Step 2 · POST /api/bookings/:id/payment</span>
+          <h4>Pay (charge + confirm)</h4>
+          <p>Owner check → claim payment <code>PENDING → PROCESSING</code> → verify hold unexpired → call simulated provider outside tx → confirm <code>HELD → CONFIRMED</code>, order <code>PAID</code>, payment <code>SUCCEEDED</code> → <code>200</code>. Decline → release + <code>402</code>. Expiry race → expire + refund + <code>410</code>.</p>
+        </div>
+      </div>
+
+      <h3>Reserve — step by step</h3>
+      <ol class="steps">
+        <li><strong>JSON decode + header validation.</strong> Malformed JSON → <code>400 INVALID_REQUEST</code>; <code>X-User-Id</code> required + UUID; <code>Idempotency-Key</code> required + ≤128 chars.</li>
+        <li><strong>Body normalization.</strong> Validate <code>eventId</code> (UUID), items (1–20), each <code>tierId</code> (UUID, no duplicates), <code>qty &gt; 0</code>; sort items by <code>tierId</code>; SHA-256 hash the normalized payload.</li>
+        <li><strong>Fast path — user + idempotency + read-only availability.</strong> One query checks user existence and any existing idempotency row: unknown user → <code>404 USER_NOT_FOUND</code>; hash mismatch → <code>422 IDEMPOTENCY_KEY_REUSED</code>; <code>COMPLETED</code> → replay stored <code>201 PENDING_PAYMENT</code> snapshot (even after sell-out); <code>IN_PROGRESS</code> → poll. For a new key, one read-only query loads event/tiers/per-order limits and <code>SUM(inventory_buckets.remaining)</code> per tier; if any tier is short → <code>409 SOLD_OUT</code> <strong>without opening a transaction or writing/rolling back rows</strong>. Only potentially satisfiable requests enter Tx1.</li>
+        <li><strong>Tx1 — idempotency claim + validate.</strong> Insert <code>idempotency_keys</code> <code>IN_PROGRESS</code> under PK <code>(user_id, key)</code> <code>ON CONFLICT DO NOTHING</code>. If the row already exists (race with a concurrent same-key request): hash mismatch → <code>422</code>; <code>COMPLETED</code> → replay stored <code>201 PENDING_PAYMENT</code> snapshot; <code>IN_PROGRESS</code> → poll (30ms × up to 1.5s) → <code>409 IDEMPOTENCY_IN_PROGRESS</code>. Otherwise re-validate event exists (<code>404 EVENT_NOT_FOUND</code>), tiers exist (<code>400 INVALID_TIER</code>), each <code>qty ≤ max_per_order</code> (<code>400 QUANTITY_LIMIT_EXCEEDED</code>), and current tier bucket sums still suffice before inserting any rows (<code>409 SOLD_OUT</code> otherwise; transaction rolls back the key claim).</li>
+        <li><strong>Insert order/payment + per-item allocation.</strong> Read DB clock expiry <code>SELECT now() + interval '10 minutes'</code>; insert <code>orders</code> (PENDING_PAYMENT, server total) and <code>payments</code> (PENDING, provider <code>simulated</code>). For each line: insert the <code>order_items</code> row (HELD, price snapshot, expiry), then allocate its qty from that tier's buckets (<code>WHERE event_id = $eventID AND tier_id = $tierID</code>): try a random bucket with <code>UPDATE inventory_buckets SET remaining = remaining - $qty, updated_at = now() WHERE id = $bucketID AND remaining &gt;= $qty</code>; if no single bucket fits, split across that tier's buckets in <code>bucket_no</code> order using the same conditional updates; record each take in <code>booking_allocations</code>. If any line cannot be fully allocated → rollback everything (bucket decrements, order, payment, items, idempotency claim) and return <code>409 SOLD_OUT</code>.</li>
+        <li><strong>Snapshot + commit.</strong> Build <code>BookingResponse</code> (includes <code>paymentUrl</code>), store as idempotency snapshot <code>201</code>, commit.</li>
+      </ol>
+
+      <h3>Pay — step by step</h3>
+      <ol class="steps">
+        <li><strong>Validate headers/path/body.</strong> Body optional (decode allows empty <code>io.EOF</code>; malformed JSON → <code>400 INVALID_REQUEST</code>). Missing user → <code>400 USER_REQUIRED</code>; malformed user → <code>400 INVALID_USER_ID</code>; malformed booking id → <code>404 BOOKING_NOT_FOUND</code>.</li>
+        <li><strong>Load + ownership + state branch.</strong> Unknown booking → <code>404 BOOKING_NOT_FOUND</code>; different user → <code>403 FORBIDDEN</code>. <code>PAID</code> → <code>200</code> same booking (idempotent); <code>PAYMENT_FAILED</code> → <code>402</code>; <code>EXPIRED</code> → <code>410</code>; <code>CANCELLED</code> → <code>409 BOOKING_NOT_PAYABLE</code>.</li>
+        <li><strong>Claim payment + hold check.</strong> If order is <code>PENDING_PAYMENT</code>: <code>UPDATE payments SET status='PROCESSING' WHERE order_id=? AND status='PENDING'</code>. Only one concurrent request wins the claim. Check for expired HELD items: if any, roll back the claim and release the reservation without charging → <code>410</code> (items EXPIRED, order EXPIRED, payment VOIDED, inventory restored). If claim lost: poll the current state up to 1.5s, then <code>409 PAYMENT_IN_PROGRESS</code>.</li>
+        <li><strong>Charge outside tx.</strong> Simulated provider: <code>fail</code>/<code>declined</code>/<code>failure</code> → decline; else success. <code>providerRef = sim_&lt;orderId&gt;</code> (idempotent per order).</li>
+        <li><strong>Success — Tx2 confirm.</strong> Conditional <code>UPDATE order_items SET status='CONFIRMED' WHERE order_id=? AND status='HELD' AND expires_at &gt; now()</code>; if rowcount equals line count → order <code>PAID</code> + <code>paid_at</code>, payment <code>PROCESSING → SUCCEEDED</code> + <code>provider_ref</code>, outbox <code>order.paid</code>, return current <code>BookingResponse</code> (<code>200</code>).</li>
+        <li><strong>Decline — release.</strong> <code>HELD → RELEASED</code> conditional; winning transitions restore each item's allocated buckets once; order <code>PAYMENT_FAILED</code>, payment <code>PROCESSING → FAILED</code> + <code>failure_reason</code>, outbox <code>order.payment_failed</code> → <code>402</code>.</li>
+        <li><strong>Expiry race after charge — compensate.</strong> If confirm updated fewer lines than the order has (hold expired while charging): rollback; items <code>EXPIRED</code>, inventory restored once, order <code>EXPIRED</code>, payment <code>PROCESSING → REFUNDED</code> + <code>provider_ref</code>, outbox <code>payment.refunded</code> + <code>order.expired</code> → <code>410</code>.</li>
+        <li><strong>Hold reaper.</strong> Every <code>REAPER_INTERVAL</code>: claims expired <code>HELD</code> items with <code>FOR UPDATE SKIP LOCKED</code>, conditional <code>HELD → EXPIRED</code>, restores each item's bucket allocations exactly once (ordered by <code>event_id, bucket_no</code>), sets orders with no HELD lines left to <code>EXPIRED</code>, voids <code>PENDING</code> / refunds <code>PROCESSING</code> payments, completes stale <code>IN_PROGRESS</code> idempotency keys as <code>410</code>, emits <code>order.expired</code>.</li>
+      </ol>
+
+      <div class="callout rule">
+        <span class="label">The invariant every step preserves</span>
+        <strong>For each event × tier: <code>SUM(inventory_buckets.capacity) = ticket_tiers.capacity</code> and <code>SUM(inventory_buckets.remaining) = tier.capacity − SUM(active HELD/CONFIRMED qty for that tier)</code>, with each bucket's <code>remaining ≥ 0</code>; active <code>booking_allocations</code> sum to the same ledger qty. Event capacity/remaining are sums across tiers.</strong>
+        Tests and the <code>event_invariant_violations</code> view verify this after every scenario.
+      </div>
+    </section>
+
+    <!-- 06 Idempotency -->
+    <section class="doc-section" id="a6">
+      <h2><span class="num">06</span> Idempotency &amp; concurrency study</h2>
+      <h3>Reservation creation (Idempotency-Key)</h3>
+      <p>Scope is per user: PK <code>(user_id, key)</code>. Stores <code>request_hash</code> (SHA-256 of normalized <code>{eventId, items}</code>), <code>status</code>, linked <code>order_id</code>, and snapshot <code>response_status</code> + <code>response_body</code> (jsonb). The snapshot is the original <code>201 PENDING_PAYMENT</code> reservation — paying later changes the booking's current state (visible via GET) but replaying the creation key still returns the original reservation response.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Situation</th><th>What the server does</th><th>HTTP result</th></tr></thead>
+          <tbody>
+            <tr><td>First creation with a new key</td><td>Claims key <code>IN_PROGRESS</code>, reserves inventory, inserts order/payment/HELD items, stores <code>201</code> snapshot <code>COMPLETED</code> in the same tx</td><td><code>201</code> BookingResponse (PENDING_PAYMENT + paymentUrl)</td></tr>
+            <tr><td>Retry after success (same key, same payload)</td><td>Finds <code>COMPLETED</code> + matching hash; returns stored snapshot; no new reservation</td><td><code>201</code> same reservation snapshot</td></tr>
+            <tr><td>Same key, different payload</td><td>Hash mismatch; nothing changes; existing row untouched</td><td><code>422 IDEMPOTENCY_KEY_REUSED</code></td></tr>
+            <tr><td>Same key sent concurrently</td><td>Only one inserts the key; others poll for the winner's snapshot (30ms × 1.5s)</td><td>All get same <code>201</code>+id, or <code>409 IDEMPOTENCY_IN_PROGRESS</code> after 1.5s</td></tr>
+            <tr><td>Reservation rejected (validation / sold out)</td><td>Key claim rolls back with the tx; same key can be retried later</td><td><code>400</code>/<code>404</code>/<code>409 SOLD_OUT</code></td></tr>
+            <tr><td>Process crashes after reserve commit</td><td>Order + HELD items committed with 201 snapshot; reaper releases after 10 min; replay returns the reservation; GET shows EXPIRED</td><td><code>201</code> replay / <code>410</code> on pay</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Payment attempt (state-idempotent, no Idempotency-Key)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Situation</th><th>What the server does</th><th>HTTP result</th></tr></thead>
+          <tbody>
+            <tr><td>First payment attempt on a valid reservation</td><td>Atomically claims payment <code>PENDING → PROCESSING</code>, charges outside tx, confirms</td><td><code>200</code> BookingResponse (PAID) / <code>402</code> / <code>410</code></td></tr>
+            <tr><td>Client retries payment after success (response lost)</td><td>Order already <code>PAID</code> → returns current booking; no second charge</td><td><code>200</code> same booking</td></tr>
+            <tr><td>Client retries after decline</td><td>Order <code>PAYMENT_FAILED</code> → replays failure; no state change</td><td><code>402 PAYMENT_FAILED</code></td></tr>
+            <tr><td>Client retries after expiry</td><td>Order <code>EXPIRED</code> → replays expiry</td><td><code>410 HOLD_EXPIRED</code></td></tr>
+            <tr><td>Two or more concurrent payment requests for one booking</td><td>Only one wins <code>PENDING → PROCESSING</code> and calls the provider; losers poll for the terminal state</td><td>All get the winner's <code>200</code>/<code>402</code>/<code>410</code>; if still running after 1.5s → <code>409 PAYMENT_IN_PROGRESS</code></td></tr>
+            <tr><td>Payment after hold elapsed (before charge)</td><td>Claim rolled back; order expired without charging</td><td><code>410 HOLD_EXPIRED</code> (payment VOIDED)</td></tr>
+            <tr><td>Hold expires during provider call</td><td>Confirm conditional update fails → compensated</td><td><code>410 HOLD_EXPIRED</code> (payment REFUNDED)</td></tr>
+            <tr><td>Wrong user calls payment</td><td>Ownership check rejects before any state change</td><td><code>403 FORBIDDEN</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warn">
+        <span class="label">Client contract</span>
+        Generate a fresh <code>Idempotency-Key</code> per checkout attempt and reuse it for creation retries. After reserving, use <code>paymentUrl</code> to reach <code>POST /api/bookings/:id/payment</code>; retrying the payment call is safe by state. After a failed payment (hold released) start a <strong>new</strong> reservation with a new key.
+      </div>
+    </section>
+
+    <!-- 07 DB side effects -->
+    <section class="doc-section" id="a7">
+      <h2><span class="num">07</span> Database side effects by outcome</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>Outcome</th><th><code>inventory_buckets.remaining (Σ per tier)</code></th><th><code>orders</code></th><th><code>order_items</code></th><th><code>payments</code></th><th><code>idempotency_keys</code></th><th><code>outbox_events</code></th>
+          </tr></thead>
+          <tbody>
+            <tr>
+              <td><span class="status s2">201 Reserved</span></td>
+              <td>−qty from that tier's bucket(s)</td>
+              <td><code>PENDING_PAYMENT</code>, total = Σ qty×price</td>
+              <td><code>HELD</code>, price snapshot, expiry +10m</td>
+              <td><code>PENDING</code></td>
+              <td><code>COMPLETED</code>, 201 PENDING_PAYMENT snapshot, <code>order_id</code></td>
+              <td>none</td>
+            </tr>
+            <tr>
+              <td><span class="status s2">200 Paid</span></td>
+              <td>unchanged (already reserved)</td>
+              <td><code>PAID</code>, <code>paid_at</code> set</td>
+              <td><code>CONFIRMED</code></td>
+              <td><code>SUCCEEDED</code>, <code>provider_ref = sim_&lt;orderId&gt;</code></td>
+              <td>unchanged (creation snapshot stays)</td>
+              <td><code>order.paid</code></td>
+            </tr>
+            <tr>
+              <td><span class="status s4">402 Declined</span></td>
+              <td>+total qty in exact allocated buckets (restored once)</td>
+              <td><code>PAYMENT_FAILED</code></td>
+              <td><code>RELEASED</code></td>
+              <td><code>FAILED</code>, <code>failure_reason</code> + <code>provider_ref</code></td>
+              <td>unchanged</td>
+              <td><code>order.payment_failed</code></td>
+            </tr>
+            <tr>
+              <td><span class="status s4">410 Expired before pay</span></td>
+              <td>+total qty in exact allocated buckets (restored once)</td>
+              <td><code>EXPIRED</code></td>
+              <td><code>EXPIRED</code></td>
+              <td><code>VOIDED</code> (never charged)</td>
+              <td>unchanged</td>
+              <td><code>order.expired</code></td>
+            </tr>
+            <tr>
+              <td><span class="status s4">410 Expired during charge</span></td>
+              <td>+total qty in exact allocated buckets (restored once)</td>
+              <td><code>EXPIRED</code></td>
+              <td><code>EXPIRED</code></td>
+              <td><code>REFUNDED</code>, <code>provider_ref</code></td>
+              <td>unchanged</td>
+              <td><code>payment.refunded</code> + <code>order.expired</code></td>
+            </tr>
+            <tr>
+              <td><span class="status s4">409 Sold out</span></td>
+              <td>unchanged (tx rollback)</td>
+              <td>none</td><td>none</td><td>none</td>
+              <td>claim rolled back</td><td>none</td>
+            </tr>
+            <tr>
+              <td><span class="status s4">400 / 403 / 404</span></td>
+              <td>unchanged</td>
+              <td>unchanged</td><td>unchanged</td><td>unchanged</td>
+              <td>unchanged</td><td>none</td>
+            </tr>
+            <tr>
+              <td><span class="status s4">409 In progress</span></td>
+              <td>unchanged (owned by first request)</td>
+              <td>unchanged</td><td>unchanged</td><td>unchanged</td>
+              <td>creation: existing row untouched; payment: winner's claim</td>
+              <td>unchanged</td>
+            </tr>
+            <tr>
+              <td>Replay (creation or payment)</td>
+              <td>unchanged</td>
+              <td>unchanged</td><td>unchanged</td><td>unchanged</td>
+              <td>read only</td><td>none</td>
+            </tr>
+            <tr>
+              <td>Reaper expiry (abandoned reservation)</td>
+              <td>+qty restored once</td>
+              <td><code>PENDING_PAYMENT → EXPIRED</code></td>
+              <td><code>HELD → EXPIRED</code></td>
+              <td><code>PENDING → VOIDED</code> · <code>PROCESSING → REFUNDED</code></td>
+              <td><code>IN_PROGRESS → COMPLETED</code>, 410 snapshot</td>
+              <td><code>order.expired</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 08 Curl cookbook -->
+    <section class="doc-section" id="a8">
+      <h2><span class="num">08</span> Curl cookbook (two-step reserve → pay)</h2>
+      <p>Copy-paste against a locally running server (<code>make run</code> after <code>make db-up &amp;&amp; make seed</code>).</p>
+
+      <div class="codeblock"><p class="cap">0 · shared shell variables</p><button class="copy" type="button">Copy</button><pre>BASE=http://localhost:8080
+EVENT=10000000-0000-4000-8000-000000000001
+VIP=30000000-0000-4000-8000-000000000001
+GA=30000000-0000-4000-8000-000000000003
+USER=20000000-0000-4000-8000-000000000001</pre></div>
+
+      <div class="codeblock"><p class="cap">1 · health + catalog + users</p><button class="copy" type="button">Copy</button><pre>curl -i $BASE/healthz
+curl -s $BASE/api/events | jq .
+curl -s $BASE/api/events/$EVENT | jq '{capacity, remaining, soldOut, tiers}'
+curl -s $BASE/api/users | jq .</pre></div>
+
+      <div class="codeblock"><p class="cap">2 · reserve 2 VIP + 3 GA (saves booking id)</p><button class="copy" type="button">Copy</button><pre>RESERVATION=$(curl -s -X POST $BASE/api/bookings \
+  -H 'Content-Type: application/json' \
+  -H "X-User-Id: $USER" \
+  -H "Idempotency-Key: demo-reserve-$(date +%s)" \
+  -d "{\"eventId\":\"$EVENT\",\"items\":[{\"tierId\":\"$VIP\",\"qty\":2},{\"tierId\":\"$GA\",\"qty\":3}]}")
+
+echo "$RESERVATION" | jq '{id, status, totalCents, paymentUrl, payment, items}'
+BOOKING_ID=$(echo "$RESERVATION" | jq -r .id)</pre></div>
+
+      <div class="codeblock"><p class="cap">3 · pay the reservation (empty body = simulated success) → 200 PAID</p><button class="copy" type="button">Copy</button><pre>curl -i -X POST $BASE/api/bookings/$BOOKING_ID/payment \
+  -H 'Content-Type: application/json' \
+  -H "X-User-Id: $USER" \
+  -d '{}'</pre></div>
+
+      <div class="codeblock"><p class="cap">4 · simulated decline on a fresh reservation → 402 (hold released)</p><button class="copy" type="button">Copy</button><pre>NEW_ID=$(curl -s -X POST $BASE/api/bookings \
+  -H 'Content-Type: application/json' \
+  -H "X-User-Id: $USER" \
+  -H "Idempotency-Key: decline-reserve-$(date +%s)" \
+  -d "{\"eventId\":\"$EVENT\",\"items\":[{\"tierId\":\"$GA\",\"qty\":1}]}" | jq -r .id)
+
+curl -i -X POST $BASE/api/bookings/$NEW_ID/payment \
+  -H 'Content-Type: application/json' \
+  -H "X-User-Id: $USER" \
+  -d '{ "paymentToken": "fail" }'</pre></div>
+
+      <div class="codeblock"><p class="cap">5 · read booking / user bookings</p><button class="copy" type="button">Copy</button><pre>curl -s $BASE/api/bookings/$BOOKING_ID | jq '{status, paidAt, payment, items}'
+curl -s $BASE/api/users/$USER/bookings | jq .</pre></div>
+
+      <div class="codeblock"><p class="cap">6 · ownership check: pay another user's booking → 403 FORBIDDEN</p><button class="copy" type="button">Copy</button><pre>curl -i -X POST $BASE/api/bookings/$NEW_ID/payment \
+  -H 'Content-Type: application/json' \
+  -H 'X-User-Id: 20000000-0000-4000-8000-000000000002' \
+  -d '{}'</pre></div>
+
+      <div class="codeblock"><p class="cap">7 · sold-out race demo (12 GA tickets, 15 parallel reservations → 12 × 201, 3 × 409)</p><button class="copy" type="button">Copy</button><pre># shrink GA tier for a local demo: 4 buckets of 3 each = 12 GA tickets (reset later with: make reset-dev)
+podman exec techcraft-postgres psql -U ticket -d ticket_booking \
+  -c "UPDATE ticket_tiers SET capacity=12 WHERE code='GA'; UPDATE inventory_buckets SET capacity=3, remaining=3 WHERE tier_id=(SELECT id FROM ticket_tiers WHERE code='GA');"
+
+for i in $(seq 1 15); do
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST $BASE/api/bookings \
+    -H 'Content-Type: application/json' \
+    -H "X-User-Id: $USER" \
+    -H "Idempotency-Key: race-$i" \
+    -d "{\"eventId\":\"$EVENT\",\"items\":[{\"tierId\":\"$GA\",\"qty\":1}]}" &
+done | sort | uniq -c
+
+curl -s $BASE/api/events/$EVENT | jq '{capacity, remaining, soldOut, tiers: [.tiers[] | {code, remaining}]}'</pre></div>
+
+      <div class="codeblock"><p class="cap">8 · CORS preflight</p><button class="copy" type="button">Copy</button><pre>curl -i -X OPTIONS $BASE/api/bookings</pre></div>
+
+      <div class="callout good">
+        <span class="label">Tips for studying</span>
+        Inspect the database after each step: <code>SELECT status, count(*) FROM orders GROUP BY status;</code> · <code>SELECT status, count(*) FROM order_items GROUP BY status;</code> · <code>SELECT status, count(*) FROM payments GROUP BY status;</code> · <code>SELECT id, status, response_status FROM idempotency_keys ORDER BY created_at DESC LIMIT 5;</code> · <code>SELECT * FROM event_invariant_violations;</code> (must be empty).
+      </div>
+    </section>
+
+  </div>
+
+  <footer class="footer">
+    Source of truth: <code>backend/internal/api/router.go</code>, <code>handlers.go</code>, <code>backend/internal/service/*.go</code> · companions: <a href="index.html">index.html</a>, <a href="architecture.html">architecture.html</a>, <a href="schema.html">schema.html</a>.
+  </footer>
+</main>
+
+<script>
+(function () {
+  var body = document.body;
+  var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar a[href^="#"]'));
+  var sections = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  var ticking = false;
+
+  function syncActive(id) {
+    links.forEach(function (a) { a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+  }
+
+  window.addEventListener('scroll', function () {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(function () {
+      ticking = false;
+      var current = sections[0];
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getBoundingClientRect().top <= 140) current = sections[i];
+      }
+      if (current) syncActive(current.id);
+    });
+  }, { passive: true });
+
+  document.getElementById('menuBtn').addEventListener('click', function () { body.classList.toggle('nav-open'); });
+  document.getElementById('overlay').addEventListener('click', function () { body.classList.remove('nav-open'); });
+  links.forEach(function (a) { a.addEventListener('click', function () { body.classList.remove('nav-open'); }); });
+
+  document.querySelectorAll('.codeblock .copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var pre = btn.parentElement.querySelector('pre');
+      var text = pre ? pre.innerText : '';
+      function done(ok) {
+        btn.textContent = ok ? 'Copied ✓' : 'Copy failed';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+      } else {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text; document.body.appendChild(ta); ta.select();
+          document.execCommand('copy'); document.body.removeChild(ta); done(true);
+        } catch (e) { done(false); }
+      }
+    });
+  });
+
+  window.addEventListener('load', function () {
+    if (location.hash) {
+      var el = document.querySelector(location.hash);
+      if (el) setTimeout(function () { el.scrollIntoView({ block: 'start' }); }, 50);
+    }
+  });
+})();
+</script>
+</body>
+</html>

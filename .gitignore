@@ -1,0 +1,20 @@
+# --- OS / editor ---
+.DS_Store
+*.local
+
+# --- Node / frontend ---
+node_modules/
+dist/
+dist-ssr/
+.vite/
+playwright-report/
+test-results/
+
+# --- Go / backend build output ---
+bin/
+coverage.out
+*.test
+.env
+
+# --- runtime logs ---
+logs/

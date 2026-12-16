@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Stress Test Report — 50,000 Users · Ticket Booking API</title>
+<style>
+  :root{
+    --bg:#f5f6fa; --surface:#fff; --ink:#0f172a; --body:#334155; --muted:#64748b;
+    --line:#e2e8f0; --accent:#4f46e5; --accent-soft:#eef2ff; --accent-ink:#3730a3;
+    --green:#047857; --green-bg:#ecfdf5; --amber:#b45309; --amber-bg:#fffbeb;
+    --red:#b91c1c; --red-bg:#fef2f2; --cyan:#0e7490; --cyan-bg:#ecfeff;
+    --sidebar:#0f172a; --radius:14px;
+    --shadow:0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.05);
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--body);font-family:var(--sans);font-size:15.5px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  code{font-family:var(--mono);font-size:.86em;background:#f1f5f9;border:1px solid #e2e8f0;padding:1px 6px;border-radius:6px;color:#334155;white-space:nowrap}
+  pre code{background:none;border:none;padding:0;white-space:pre;color:inherit}
+
+  .sidebar{position:fixed;inset:0 auto 0 0;width:272px;background:var(--sidebar);color:#cbd5e1;padding:24px 16px 32px;overflow-y:auto;z-index:40;transition:transform .25s ease}
+  .brand{display:flex;align-items:center;gap:12px;padding:0 8px 20px;border-bottom:1px solid rgba(255,255,255,.09);margin-bottom:16px}
+  .brand-mark{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#22d3ee);display:grid;place-items:center;color:#fff;font-weight:800;font-size:11px;flex:none}
+  .brand strong{display:block;color:#fff;font-size:14.5px}
+  .brand span{display:block;font-size:11.5px;color:#94a3b8;margin-top:1px}
+  .nav-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.14em;color:#64748b;padding:12px 10px 6px;font-weight:700}
+  .sidebar a{display:block;color:#94a3b8;text-decoration:none;font-size:12.5px;padding:6px 10px;border-radius:8px;border-left:2px solid transparent;transition:all .15s}
+  .sidebar a:hover{color:#e2e8f0;background:rgba(255,255,255,.05)}
+  .sidebar a.active{color:#fff;background:rgba(99,102,241,.18);border-left-color:#818cf8}
+  .sidebar .doclinks{margin-top:18px;padding-top:12px;border-top:1px solid rgba(255,255,255,.09)}
+  .sidebar-foot{margin-top:18px;padding:13px 12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:12px;font-size:12px;color:#94a3b8;line-height:1.5}
+  .sidebar-foot strong{color:#e2e8f0;display:block;margin-bottom:2px;font-size:12px}
+
+  .main{margin-left:272px;min-height:100vh}
+  .topbar{display:none;position:sticky;top:0;z-index:30;background:rgba(15,23,42,.96);color:#fff;padding:12px 16px;align-items:center;gap:12px}
+  .topbar button{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:36px;height:36px;font-size:17px;cursor:pointer}
+  .topbar span{font-size:14px;font-weight:600}
+  .overlay{display:none;position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:35}
+
+  .hero{padding:46px 52px 24px;max-width:1240px}
+  .eyebrow{font-size:11.5px;text-transform:uppercase;letter-spacing:.16em;font-weight:700;color:var(--accent)}
+  .hero h1{font-size:clamp(28px,3.4vw,40px);letter-spacing:-.03em;line-height:1.12;color:var(--ink);margin:10px 0 12px;font-weight:800}
+  .hero p.lead{font-size:16.5px;color:var(--muted);max-width:820px;margin:0 0 20px}
+  .badges{display:flex;flex-wrap:wrap;gap:8px}
+  .badge{font-size:12px;font-weight:600;padding:5px 11px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:#475569}
+  .badge.accent{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent-ink)}
+  .badge.green{background:var(--green-bg);border-color:#a7f3d0;color:var(--green)}
+  .badge.amber{background:var(--amber-bg);border-color:#fde68a;color:var(--amber)}
+  .badge.red{background:var(--red-bg);border-color:#fecaca;color:var(--red)}
+
+  .panels{padding:8px 52px 90px;max-width:1240px}
+  .doc-section{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:28px 32px;margin:0 0 18px;box-shadow:var(--shadow);scroll-margin-top:22px}
+  .doc-section h2{font-size:20px;letter-spacing:-.02em;color:var(--ink);margin:0 0 12px;font-weight:750;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .doc-section h2 .num{font-size:12px;font-weight:700;color:var(--accent);background:var(--accent-soft);padding:3px 8px;border-radius:7px;flex:none}
+  .doc-section h3{font-size:15.5px;color:var(--ink);margin:24px 0 8px;font-weight:700}
+  .doc-section p{margin:0 0 12px}
+  .doc-section ul,.doc-section ol{margin:0 0 12px;padding-left:22px}
+  .doc-section li{margin:5px 0}
+  .doc-section li strong{color:var(--ink)}
+  .doc-section > :last-child{margin-bottom:0}
+
+  .callout{border-radius:12px;padding:15px 17px;margin:14px 0;border:1px solid;font-size:14.5px}
+  .callout .label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.12em;font-weight:800;margin-bottom:4px;opacity:.85}
+  .callout.rule{background:linear-gradient(135deg,#eef2ff,#f0f9ff);border-color:#c7d2fe;color:#312e81}
+  .callout.warn{background:var(--amber-bg);border-color:#fde68a;color:#78350f}
+  .callout.good{background:var(--green-bg);border-color:#a7f3d0;color:#065f46}
+  .callout.bad{background:var(--red-bg);border-color:#fecaca;color:#7f1d1d}
+  .callout.info{background:#f8fafc;border-color:var(--line);color:#334155}
+  .callout strong{color:inherit}
+
+  .grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0}
+  .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+  .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+  .stat{border:1px solid var(--line);border-radius:12px;padding:15px 16px;background:#fcfcfe}
+  .stat .n{font-size:24px;font-weight:800;letter-spacing:-.02em;color:var(--ink);line-height:1.15}
+  .stat .n.green{color:var(--green)}
+  .stat .n.amber{color:var(--amber)}
+  .stat .n.red{color:var(--red)}
+  .stat .l{font-size:12px;color:var(--muted);margin-top:3px}
+  .stat .s{font-size:11px;color:#94a3b8;margin-top:2px}
+  .card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:#fcfcfe}
+  .card h4{margin:0 0 6px;font-size:14px;color:var(--ink)}
+  .card p{margin:0;font-size:13.5px;color:var(--body)}
+  .card .tag{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:5px}
+
+  .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:12px 0 16px}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--surface)}
+  th{background:#f8fafc;text-align:left;font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);padding:9px 13px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:9px 13px;border-bottom:1px solid #f1f5f9;vertical-align:top;line-height:1.5}
+  tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:#fafbff}
+  td strong{color:var(--ink)}
+  td code,th code{font-size:12px}
+
+  .pill{display:inline-block;font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;white-space:nowrap;border:1px solid}
+  .pill.ok{background:var(--green-bg);color:var(--green);border-color:#a7f3d0}
+  .pill.warn{background:var(--amber-bg);color:var(--amber);border-color:#fde68a}
+  .pill.bad{background:var(--red-bg);color:var(--red);border-color:#fecaca}
+  .pill.info{background:var(--accent-soft);color:var(--accent-ink);border-color:#c7d2fe}
+
+  .chart-wrap{padding:6px 0 4px;overflow-x:auto}
+  .chart-wrap svg{display:block;width:100%;height:auto;min-width:560px}
+  .chart-card{border:1px solid var(--line);border-radius:12px;padding:14px 16px 8px;background:#fcfcfe;margin:12px 0}
+  .chart-card h4{margin:0 0 2px;font-size:13.5px;color:var(--ink)}
+  .chart-card p.cap{margin:0 0 6px;font-size:12px;color:var(--muted)}
+
+  .codeblock{position:relative;margin:10px 0 16px}
+  .codeblock pre{margin:0;background:#0f172a;color:#e2e8f0;border-radius:12px;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.55;border:1px solid #1e293b}
+  .codeblock .copy{position:absolute;top:9px;right:9px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);color:#cbd5e1;font:inherit;font-size:11px;font-weight:600;padding:4px 9px;border-radius:7px;cursor:pointer}
+  .codeblock .copy:hover{background:rgba(255,255,255,.15);color:#fff}
+  .codeblock .cap{font-family:var(--mono);font-size:11px;color:var(--muted);margin:0 0 4px}
+
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;font-size:13.5px;margin:10px 0}
+  .kv dt{color:var(--ink);font-weight:700}
+  .kv dd{margin:0}
+
+  .footer{max-width:1240px;padding:0 52px 46px;color:var(--muted);font-size:12.5px}
+  .footer a{color:var(--accent);text-decoration:none}
+
+  @media (max-width: 980px){
+    .sidebar{transform:translateX(-100%);width:290px}
+    body.nav-open .sidebar{transform:none;box-shadow:0 0 60px rgba(0,0,0,.4)}
+    body.nav-open .overlay{display:block}
+    .main{margin-left:0}
+    .topbar{display:flex}
+    .hero{padding:26px 20px 18px}
+    .panels{padding:16px 20px 70px}
+    .doc-section{padding:20px 18px}
+    .footer{padding:0 20px 40px}
+    .grid-4,.grid-3,.grid-2{grid-template-columns:1fr}
+  }
+  @media print{
+    .sidebar,.topbar,.overlay,.copy{display:none!important}
+    .main{margin:0}
+    .panels{padding:0}
+    .doc-section{box-shadow:none;break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+<div class="overlay" id="overlay"></div>
+
+<aside class="sidebar" id="sidebar">
+  <div class="brand">
+    <div class="brand-mark">5K</div>
+    <div><strong>Stress Test Report</strong><span>50,000 users · Ticket Booking API</span></div>
+  </div>
+  <div class="nav-label">Report</div>
+  <a href="#s1" class="active">Executive summary</a>
+  <a href="#s2">Test setup</a>
+  <a href="#s3">Results &amp; charts</a>
+  <a href="#s4">Correctness verification</a>
+  <a href="#s5">Raw output</a>
+  <a href="#s6">Findings &amp; bottlenecks</a>
+  <a href="#s7">Other stress runs</a>
+  <a href="#s8">Reproduce</a>
+  <div class="doclinks">
+    <div class="nav-label">Companion docs</div>
+    <a href="index.html">Design &amp; Requirements</a>
+    <a href="architecture.html">Architecture v1 → v2</a>
+    <a href="schema.html">Database Schema</a>
+    <a href="api.html">API Reference</a>
+    <a href="backend/README.md">backend/README.md</a>
+  </div>
+  <div class="sidebar-foot">
+    <strong>Headline</strong>
+    50,000 unique users raced for 500 GA tickets → exactly 500 reserved, 0 oversold, p95 362ms (&lt; 500ms target) on a single local node.
+  </div>
+</aside>
+
+<div class="topbar">
+  <button id="menuBtn" aria-label="Open navigation">☰</button>
+  <span>Stress Test Report · 50,000 Users</span>
+</div>
+
+<main class="main">
+  <header class="hero">
+    <div class="eyebrow">Load Test Report · Go stdlib loadtest → Gin API → PostgreSQL (podman)</div>
+    <h1>Stress Test: 50,000 Users</h1>
+    <p class="lead">50,000 unique mock users each tried to reserve one GA ticket simultaneously (up to 1,000 in-flight requests) against the seeded concert with per-tier inventory (GA quota 500, VIP 50, Front Row 100). Result: <strong>exactly 500 reservations, zero oversell, clean invariants, and p95 362ms</strong> — under the 500ms target on a single local API + Postgres node.</p>
+    <div class="callout good" style="max-width:900px">
+      <span class="label">Performance improvements applied before this run</span>
+      The previous run on the same laptop measured <strong>p95 2.017s</strong> (~1,157 req/s) with a hardcoded 25-connection DB pool and every sold-out request inserting an order then rolling back. This run adds a <strong>configurable DB pool</strong> (80 open / 40 idle via env), a <strong>read-only sold-out fast path</strong> (combined user+idempotency query, single catalog/tier/availability query — no transaction or writes when stock is gone), an in-transaction availability precheck before row inserts, and <strong>retry-with-same-Idempotency-Key</strong> in the load generator for transient TCP resets. Throughput rose to <strong>~6,481 req/s</strong> and p95 dropped <strong>5.6×</strong>.
+    </div>
+    <div class="badges">
+      <span class="badge accent">50,000 requests · 50,000 unique users</span>
+      <span class="badge green">500 reserved · 0 oversold</span>
+      <span class="badge">~6,481 req/s</span>
+      <span class="badge green">p95 362ms (target &lt; 500ms)</span>
+      <span class="badge green">0 final client errors (621 resets retried)</span>
+      <span class="badge">Single API + single Postgres</span>
+    </div>
+  </header>
+
+  <div class="panels">
+
+    <!-- 1 Executive summary -->
+    <section class="doc-section" id="s1">
+      <h2><span class="num">01</span> Executive summary</h2>
+      <div class="grid-4">
+        <div class="stat"><div class="n">50,000</div><div class="l">requests (50,000 unique mock users)</div><div class="s">each: unique X-User-Id + Idempotency-Key, qty 1 GA</div></div>
+        <div class="stat"><div class="n">7.72s</div><div class="l">wall time</div><div class="s">6,480.7 requests/second average</div></div>
+        <div class="stat"><div class="n green">500 / 0</div><div class="l">reserved / oversold</div><div class="s">GA remaining 0 · event remaining 150 · violations 0</div></div>
+        <div class="stat"><div class="n green">p95 362ms</div><div class="l">latency p95 (target &lt; 500ms)</div><div class="s">p50 112ms · p99 1.187s · max 2.544s</div></div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Metric</th><th>Value</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Requests</strong></td><td>50,000</td><td>50,000 distinct mock users, 1 request each, unique idempotency keys</td></tr>
+            <tr><td><strong>Client concurrency</strong></td><td>1,000 in-flight</td><td>worker pool in <code>cmd/loadtest</code>; see caveat in findings about true 50k sockets on one host</td></tr>
+            <tr><td><strong>Elapsed / throughput</strong></td><td>7.72s · ~6,481 req/s</td><td>warm-up from ~3,300 to ~6,500 req/s within the first 2s</td></tr>
+            <tr><td><strong>HTTP outcomes</strong></td><td>500 × <code>201</code> · 49,500 × <code>409</code></td><td>409 = <code>SOLD_OUT</code>; 621 transient <code>connection_reset</code> events retried with the same Idempotency-Key → 0 final errors; no 5xx</td></tr>
+            <tr><td><strong>Latency</strong></td><td>avg 153ms · p50 112ms · p95 362ms · p99 1.187s · max 2.544s</td><td><strong>target p95 &lt; 500ms met</strong> at 1,000 in-flight (previous run: 2.017s)</td></tr>
+            <tr><td><strong>Correctness</strong></td><td>orders 500 · items 500 · idem keys 500 · remaining 150 (GA 0, VIP 50, FR 100) · violations 0</td><td>no oversell, no duplicate order, retries idempotent</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout good">
+        <span class="label">Verdict</span>
+        <strong>Correctness: PASS.</strong> Per-tier bucketed atomic allocation + CHECK constraints + transaction rollback held under 50,000 unique-user attempts: exactly 500 GA reservations (the tier quota), never 501, retries created no duplicates, and all invariants are clean.
+        <strong>Performance: PASS for this measured scenario.</strong> p95 362ms &lt; 500ms at 1,000 in-flight on one API + one local Postgres. For global 50k-simultaneous / 99.99% production targets, the scale-out shell (multiple API pods, PgBouncer/partitioning, admission control/waiting room, edge caching, multi-AZ/region) still applies; this run shows the single-node correctness core is no longer bottlenecked by avoidable sold-out write amplification or a 25-connection pool.
+      </div>
+    </section>
+
+    <!-- 2 Setup -->
+    <section class="doc-section" id="s2">
+      <h2><span class="num">02</span> Test setup</h2>
+      <div class="grid-2">
+        <div>
+          <h3>Environment</h3>
+          <dl class="kv">
+            <dt>Machine</dt><dd>Apple Silicon laptop (11 host CPUs) running the API binary directly on macOS</dd>
+            <dt>Database</dt><dd>PostgreSQL 16 in podman VM (<code>techcraft-postgres</code>, 5 vCPUs / 8 GB RAM, host port 5433)</dd>
+            <dt>API</dt><dd>Single Go/Gin process, built binary <code>go build ./cmd/server</code></dd>
+            <dt>Server flags</dt><dd><code>APP_ENV=production LOG_LEVEL=error LOG_FILE=off RUN_REAPER=false DB_MAX_OPEN_CONNS=80 DB_MAX_IDLE_CONNS=40</code> (logs suppressed for disk I/O; Gin release mode)</dd>
+            <dt>DB pool</dt><dd>configurable via env: <code>DB_MAX_OPEN_CONNS=80</code>, <code>DB_MAX_IDLE_CONNS=40</code> (defaults remain 25 / 10)</dd>
+            <dt>Client</dt><dd><code>cmd/loadtest</code> — Go stdlib worker pool, HTTP/1.1 keep-alive, 1,000 workers, 30s per-request timeout, up to 2 retries on transient <code>connection_reset</code>/EOF with the <strong>same Idempotency-Key</strong> (25ms delay)</dd>
+          </dl>
+        </div>
+        <div>
+          <h3>Data &amp; scenario</h3>
+          <dl class="kv">
+            <dt>Event</dt><dd><code>10000000-0000-4000-8000-000000000001</code>, per-tier quotas <strong>VIP 50 / Front Row 100 / GA 500</strong> (event total 650), 12 buckets (4 per event×tier; GA 125×4). Load targets <strong>GA</strong>.</dd>
+            <dt>Taxes / refunds</dt><dd>not exercised — this run targets the <strong>reserve</strong> route (<code>POST /api/bookings</code>), which holds inventory; payment route is separate</dd>
+            <dt>Users</dt><dd>50,000 mock users inserted via SQL (<code>40000000-…-0001..50000</code>), each request uses its own <code>X-User-Id</code></dd>
+            <dt>Keys</dt><dd>fresh <code>Idempotency-Key: load50k-&lt;n&gt;</code> per request; retries reuse the same key</dd>
+            <dt>Payload</dt><dd><code>{"eventId":"…","items":[{"tierId":"…-0003","qty":1}]}</code> (GA)</dd>
+            <dt>Start state</dt><dd>clean <code>seed -reset</code>: event capacity 650 / remaining 650, GA tier 500/500 available, soldOut false</dd>
+            <dt>End state</dt><dd>GA 0/500 remaining, VIP 50/50, Front Row 100/100 → event remaining 150, soldOut false</dd>
+            <dt>Assertions</dt><dd>status counts, distinct DB orders/idempotency keys, bucket remaining, <code>event_invariant_violations</code></dd>
+          </dl>
+        </div>
+      </div>
+      <div class="callout info">
+        <span class="label">What "50,000 users" means here</span>
+        50,000 <strong>distinct users each making a reservation request</strong> against the API, with up to 1,000 requests in flight at any instant. A single macOS host cannot open 50,000 truly simultaneous TCP connections to localhost (ephemeral port range ≈16k, listen backlog 128); real 50k-concurrent testing requires multiple client hosts or a load balancer in front of multiple API instances. See findings.
+      </div>
+    </section>
+
+    <!-- 3 Results & charts -->
+    <section class="doc-section" id="s3">
+      <h2><span class="num">03</span> Results &amp; charts</h2>
+
+      <div class="grid-3">
+        <div class="chart-card" style="grid-column: span 2">
+          <h4>Latency vs target</h4>
+          <p class="cap">Per-request latency (ms) from the load generator, including retries; red dashed line = 500ms target.</p>
+          <div class="chart-wrap">
+            <svg viewBox="0 0 760 236" role="img" aria-label="Latency bars: avg 153ms, p50 112ms, p95 362ms, p99 1187ms, max 2544ms vs 500ms target">
+              <style>
+                .lbl{font:600 11px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#475569}
+                .val{font:700 11px ui-monospace,Menlo,Consolas,monospace;fill:#0f172a}
+                .axis{stroke:#cbd5e1;stroke-width:1}
+                .grid{stroke:#e2e8f0;stroke-width:1;stroke-dasharray:3 4}
+                .bar{fill:#c7d2fe}
+                .bar.good{fill:#6ee7b7}
+                .bar.warn{fill:#fbbf24}
+                .bar.bad{fill:#f87171}
+              </style>
+              <!-- scale: 0..2800ms maps x=120..680 (560px) => 0.2 px/ms -->
+              <line class="grid" x1="120" y1="24" x2="120" y2="206"/>
+              <line class="grid" x1="260" y1="24" x2="260" y2="206"/>
+              <line class="grid" x1="400" y1="24" x2="400" y2="206"/>
+              <line class="grid" x1="540" y1="24" x2="540" y2="206"/>
+              <line class="grid" x1="680" y1="24" x2="680" y2="206"/>
+
+              <!-- rows -->
+              <text class="lbl" x="108" y="46" text-anchor="end">avg</text>
+              <rect class="bar" x="120" y="34" width="31" height="18" rx="4"/>
+              <text class="val" x="159" y="48">153ms</text>
+
+              <text class="lbl" x="108" y="80" text-anchor="end">p50</text>
+              <rect class="bar" x="120" y="68" width="22" height="18" rx="4"/>
+              <text class="val" x="150" y="82">112ms</text>
+
+              <text class="lbl" x="108" y="114" text-anchor="end">p95</text>
+              <rect class="bar good" x="120" y="102" width="72" height="18" rx="4"/>
+              <text class="val" x="200" y="116">362ms</text>
+
+              <text class="lbl" x="108" y="148" text-anchor="end">p99</text>
+              <rect class="bar bad" x="120" y="136" width="237" height="18" rx="4"/>
+              <text class="val" x="365" y="150">1,187ms</text>
+
+              <text class="lbl" x="108" y="182" text-anchor="end">max</text>
+              <rect class="bar bad" x="120" y="170" width="509" height="18" rx="4"/>
+              <text class="val" x="637" y="184">2,544ms</text>
+
+              <!-- 500ms target line: x = 120 + 500*0.2 = 220 -->
+              <line x1="220" y1="20" x2="220" y2="210" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5 4"/>
+              <text x="226" y="18" style="font:700 10px -apple-system,sans-serif;fill:#dc2626">target p95 = 500ms</text>
+
+              <!-- x axis -->
+              <line class="axis" x1="120" y1="206" x2="680" y2="206"/>
+              <text x="120" y="222" class="lbl" text-anchor="middle">0</text>
+              <text x="260" y="222" class="lbl" text-anchor="middle">700ms</text>
+              <text x="400" y="222" class="lbl" text-anchor="middle">1,400ms</text>
+              <text x="540" y="222" class="lbl" text-anchor="middle">2,100ms</text>
+              <text x="680" y="222" class="lbl" text-anchor="middle">2,800ms</text>
+            </svg>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <h4>Outcome distribution</h4>
+          <p class="cap">50,000 attempts total (final outcomes)</p>
+          <div class="chart-wrap">
+            <svg viewBox="0 0 260 254" role="img" aria-label="Outcome distribution: 500 reserved, 49500 sold out, 621 transport resets retried with same key, 0 final errors">
+              <style>
+                .clbl{font:600 11px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#334155}
+                .cval{font:700 11px ui-monospace,Menlo,Consolas,monospace;fill:#0f172a}
+                .cs{font:400 10px -apple-system,sans-serif;fill:#64748b}
+              </style>
+              <rect x="18" y="30" width="220" height="26" rx="6" fill="#ecfdf5" stroke="#a7f3d0"/>
+              <rect x="18" y="30" width="4" height="26" rx="2" fill="#059669"/>
+              <rect x="18" y="66" width="220" height="26" rx="6" fill="#fffbeb" stroke="#fde68a"/>
+              <rect x="18" y="102" width="220" height="26" rx="6" fill="#fef2f2" stroke="#fecaca"/>
+              <circle cx="30" cy="43" r="4" fill="#059669"/>
+              <text class="clbl" x="42" y="47">201 Reserved</text>
+              <text class="cval" x="232" y="47" text-anchor="end">500</text>
+              <text class="cs" x="42" y="58">1.00% — exactly GA quota</text>
+
+              <circle cx="30" cy="79" r="4" fill="#d97706"/>
+              <text class="clbl" x="42" y="83">409 SOLD_OUT</text>
+              <text class="cval" x="232" y="83" text-anchor="end">49,500</text>
+              <text class="cs" x="42" y="94">99.00% — rejected cleanly</text>
+
+              <circle cx="30" cy="115" r="4" fill="#dc2626"/>
+              <text class="clbl" x="42" y="119">resets (retried)</text>
+              <text class="cval" x="232" y="119" text-anchor="end">621</text>
+              <text class="cs" x="42" y="130">1.24% — same key · 0 final errors</text>
+
+              <rect x="18" y="146" width="220" height="1" fill="#e2e8f0"/>
+              <text class="clbl" x="18" y="166">DB orders</text><text class="cval" x="238" y="166" text-anchor="end">500</text>
+              <text class="clbl" x="18" y="184">GA remaining</text><text class="cval" x="238" y="184" text-anchor="end">0</text>
+              <text class="clbl" x="18" y="202">Event remaining</text><text class="cval" x="238" y="202" text-anchor="end">150</text>
+              <text class="clbl" x="18" y="220">Idempotency keys</text><text class="cval" x="238" y="220" text-anchor="end">500</text>
+              <text class="clbl" x="18" y="238">Invariant violations</text><text class="cval" x="238" y="238" text-anchor="end">0</text>
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="chart-card">
+        <h4>Cumulative throughput over the run</h4>
+        <p class="cap">Requests completed vs elapsed time (2s progress prints; ramp-up then steady ≈ 6,500 req/s).</p>
+        <div class="chart-wrap">
+          <svg viewBox="0 0 760 240" role="img" aria-label="Cumulative requests completed over 7.72 seconds, average 6481 requests per second">
+            <style>
+              .plbl{font:600 10.5px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#64748b}
+              .pval{font:700 11px ui-monospace,Menlo,Consolas,monospace;fill:#0f172a}
+              .pline{fill:none;stroke:#4f46e5;stroke-width:2.5}
+              .parea{fill:#eef2ff}
+            </style>
+            <!-- plot area x=70..720 (0..8s), y=30..200 (0..50000) -->
+            <line x1="70" y1="200" x2="720" y2="200" stroke="#cbd5e1"/>
+            <line x1="70" y1="30" x2="70" y2="200" stroke="#cbd5e1"/>
+            <line x1="70" y1="149" x2="720" y2="149" stroke="#e2e8f0" stroke-dasharray="3 4"/>
+            <line x1="70" y1="98" x2="720" y2="98" stroke="#e2e8f0" stroke-dasharray="3 4"/>
+            <line x1="70" y1="47" x2="720" y2="47" stroke="#e2e8f0" stroke-dasharray="3 4"/>
+            <text class="plbl" x="64" y="203" text-anchor="end">0</text>
+            <text class="plbl" x="64" y="152" text-anchor="end">12.5k</text>
+            <text class="plbl" x="64" y="101" text-anchor="end">25k</text>
+            <text class="plbl" x="64" y="50" text-anchor="end">37.5k</text>
+            <text class="plbl" x="64" y="32" text-anchor="end">50k</text>
+
+            <!-- points: (0,0), (2s,6695), (4s,21024), (6s,36815), (7.72s,50000) -->
+            <polygon class="parea" points="70,200 232.5,177.2 395,128.5 557.5,74.8 697.3,30 697.3,200"/>
+            <polyline class="pline" points="70,200 232.5,177.2 395,128.5 557.5,74.8 697.3,30"/>
+            <circle cx="232.5" cy="177.2" r="3.5" fill="#4f46e5"/>
+            <circle cx="395" cy="128.5" r="3.5" fill="#4f46e5"/>
+            <circle cx="557.5" cy="74.8" r="3.5" fill="#4f46e5"/>
+            <circle cx="697.3" cy="30" r="3.5" fill="#4f46e5"/>
+
+            <text class="plbl" x="70" y="216" text-anchor="middle">0s</text>
+            <text class="plbl" x="232.5" y="216" text-anchor="middle">2s</text>
+            <text class="plbl" x="395" y="216" text-anchor="middle">4s</text>
+            <text class="plbl" x="557.5" y="216" text-anchor="middle">6s</text>
+            <text class="plbl" x="720" y="216" text-anchor="middle">8s</text>
+            <text class="pval" x="300" y="26" text-anchor="middle">avg 6,481 req/s · steady ≈ 6,500 rps</text>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 Correctness -->
+    <section class="doc-section" id="s4">
+      <h2><span class="num">04</span> Correctness verification</h2>
+      <p>After the 50,000-request run, the database was inspected directly (podman Postgres):</p>
+      <div class="codeblock"><p class="cap">SQL verification after the run</p><button class="copy" type="button">Copy</button><pre>orders=500
+order_items=500
+idem_keys=500
+remaining=150
+violations=0
+orders_status=PENDING_PAYMENT:500
+tier_remaining=GA:0
+tier_remaining=FRONT_ROW:100
+tier_remaining=VIP:50</pre></div>
+      <div class="grid-2">
+        <div class="card">
+          <span class="tag">No oversell</span>
+          <h4>Exactly 500 GA reservations out of 50,000 attempts</h4>
+          <p>201 count (500) equals the GA tier quota and equals <code>orders</code> rows, <code>order_items</code> rows and idempotency keys; <code>SUM(inventory_buckets.remaining)</code> for GA is 0 and total remaining is 150 (VIP 50 + Front Row 100 untouched); <code>event_invariant_violations</code> returned 0 rows. All 49,500 rejections were clean <code>409 SOLD_OUT</code> responses.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Bucketing held</span>
+          <h4>Atomic bucket updates + rollback under race</h4>
+          <p>Each reservation allocated a GA unit from one of 4 per-tier buckets (125 each) via conditional <code>UPDATE … WHERE remaining &gt;= 1</code>, recording <code>booking_allocations</code>. The read-only precheck is only a fast path — the transactional conditional update remains authoritative. When buckets emptied, allocation failed, the transaction rolled back (including idempotency claim), and <code>409</code> returned — never a negative counter or partial order.</p>
+        </div>
+        <div class="card">
+          <span class="tag">50,000 unique users</span>
+          <h4>One request per distinct mock user</h4>
+          <p>50,000 users were seeded via SQL (<code>40000000-…-0001..50000</code>) and each request carried its own <code>X-User-Id</code>; the user lookup + order FK path was exercised for every request (not a single hot user).</p>
+        </div>
+        <div class="card">
+          <span class="tag">Retry safety</span>
+          <h4>621 transport resets retried, zero duplicates</h4>
+          <p>A burst of 1,000 simultaneous connections hits the host accept backlog; 621 transient TCP <code>connection_reset</code> events occurred. The load generator retried up to twice with the <strong>same Idempotency-Key</strong> (25ms delay): all 50,000 requests finished with 0 final client errors, and the DB still has exactly 500 orders and 500 idempotency keys — no double bookings. Latencies include retry time.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Reserve only</span>
+          <h4>All orders remain PENDING_PAYMENT</h4>
+          <p>This load test targeted <code>POST /api/bookings</code> (reserve/hold). None of the 500 holds were paid, so all 500 orders are <code>PENDING_PAYMENT</code> with <code>HELD</code> items and <code>PENDING</code> payments — they would expire after the 10-minute hold TTL if not paid (reaper was disabled for this run).</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5 Raw output -->
+    <section class="doc-section" id="s5">
+      <h2><span class="num">05</span> Raw load-generator output</h2>
+      <div class="codeblock"><p class="cap">go run ./cmd/loadtest -requests 50000 -concurrency 1000 -users-file /tmp/load_users.txt -key-prefix load50k -timeout 30s -progress 2s</p><button class="copy" type="button">Copy</button><pre>loadtest: base=http://localhost:8080 requests=50000 concurrency=1000 users=50000 qty=1 timeout=30s
+event state: capacity=650 remaining=650 soldOut=false
+  ... progress 6695/50000 (13.4%), 3347 req/s
+  ... progress 21024/50000 (42.0%), 5256 req/s
+  ... progress 36815/50000 (73.6%), 6136 req/s
+
+elapsed: 7.72s   requests completed: 50000   rps: 6480.7
+status codes: 201=500 409=49500 
+client retries (same Idempotency-Key): 621
+client errors: 0
+latency: avg=153ms p50=112ms p95=362ms p99=1.187s max=2.544s (n=50000)
+event state: capacity=650 remaining=150 soldOut=false</pre></div>
+    </section>
+
+    <!-- 6 Findings -->
+    <section class="doc-section" id="s6">
+      <h2><span class="num">06</span> Findings &amp; what changed</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>#</th><th>Change / finding</th><th>Impact</th><th>Next step / production note</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><strong>1</strong></td>
+              <td><strong>Applied — read-only sold-out fast path</strong> (<code>CreateBooking</code> prechecks idempotency, user, event, tiers and <code>SUM(inventory_buckets.remaining)</code> before opening a transaction)</td>
+              <td>Before: every 409 inserted order/payment/items, attempted buckets and rolled back (p95 2.017s, ~1,157 req/s). Now 49,500 sold-out requests are two plain SELECTs with no transaction or writes; p95 fell to <strong>362ms</strong> and throughput rose to <strong>~6,481 req/s</strong>.</td>
+              <td>Keep the transactional conditional bucket <code>UPDATE</code> as the single source of truth — the precheck is only a conservative fast path. At larger scale add a short-TTL sold-out cache/edge availability signal, invalidated on release/expiry, and admission control / waiting room.</td>
+            </tr>
+            <tr>
+              <td><strong>2</strong></td>
+              <td><strong>Applied — configurable DB pool</strong> (<code>DB_MAX_OPEN_CONNS=80</code>, <code>DB_MAX_IDLE_CONNS=40</code> via env; was hardcoded 25/10)</td>
+              <td>Read-only sold-out checks no longer queue behind a 25-connection cap; 80 connections keep the DB busy under 1,000 in-flight requests.</td>
+              <td>Align per-pod pool size with <code>max_connections</code> and put PgBouncer transaction pooling in front for many API pods; watch DB CPU/locks once the success (write) path dominates.</td>
+            </tr>
+            <tr>
+              <td><strong>3</strong></td>
+              <td><strong>Applied — idempotent client retries</strong> (load generator retries transient <code>connection_reset</code>/EOF up to 2 times with the same <code>Idempotency-Key</code>)</td>
+              <td>621 resets during the initial 1,000-connection dial burst (macOS <code>kern.ipc.somaxconn = 128</code>) were absorbed; <strong>0 final client errors</strong>, no duplicate bookings, still exactly 500 orders/500 idempotency keys. Retried requests' latency is included in p95.</td>
+              <td>In production terminate at a load balancer with a large listen backlog, use exponential backoff + jitter, and always retry with the same key. Keep transport retries separate from 429/409 business responses.</td>
+            </tr>
+            <tr>
+              <td><strong>4</strong></td>
+              <td><strong>Still true — single API process + single Postgres instance</strong></td>
+              <td>No horizontal scaling, no read replicas, no failover; 99.99% / true 50k-simultaneous / multi-region guarantees cannot come from this one node.</td>
+              <td>Stateless API pods behind LB (HPA), Postgres multi-AZ + read replicas/PgBouncer, edge cache for catalog/availability; discussed in <code>architecture.html</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>5</strong></td>
+              <td><strong>Still true — true 50,000 simultaneous connections not reached locally</strong></td>
+              <td>50,000 unique users were simulated at up to 1,000 in-flight. One macOS host has ~16k ephemeral ports and a 128 accept backlog, so 50k simultaneous sockets wasn't attempted here.</td>
+              <td>Load-test from multiple client machines / distributed k6 or the cloud behind an LB; measure admitted-request p95 separately from queue wait.</td>
+            </tr>
+            <tr>
+              <td><strong>6</strong></td>
+              <td><strong>Success-path capacity at 50k orders still unknown</strong></td>
+              <td>With GA quota 500, only 500 reservations took the full success path (order + payment + items + allocations); 99% of the run was the sold-out path.</td>
+              <td>Run <code>-requests 50000</code> with capacity/quotas raised to 50,000 (or multiple events/tiers) to measure write-heavy throughput and p95; also add a mixed reserve+pay load scenario.</td>
+            </tr>
+            <tr>
+              <td><strong>7</strong></td>
+              <td><strong>Logging was disabled for the stress run</strong> (<code>LOG_LEVEL=error</code>, <code>LOG_FILE=off</code>)</td>
+              <td>Removes disk I/O from the measurement; production per-request zap logs to a file would add latency/IO under 6k+ rps unless sampled or shipped asynchronously.</td>
+              <td>Keep structured logs but write stdout only → async log shipper; sample INFO request logs at high volume, keep WARN/ERROR full.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout good">
+        <span class="label">Bottom line</span>
+        <strong>Correctness under extreme contention:</strong> 50,000 unique users, exactly 500 GA reservations, zero oversell, retries idempotent, buckets and invariants clean.
+        <strong>Latency target:</strong> p95 362ms &lt; 500ms at 1,000 in-flight on a single node after eliminating sold-out write amplification, combining read queries, and tuning the DB pool.
+        <strong>For global 50k-simultaneous / 99.99% targets:</strong> scale-out API + DB pooling/replicas + admission control/queueing + read caching + multi-AZ remain the next layer (see architecture.html).
+      </div>
+    </section>
+
+    <!-- 7 Other stress runs -->
+    <section class="doc-section" id="s7">
+      <h2><span class="num">07</span> Stress runs for context</h2>
+      <p>Earlier runs on the same laptop, showing the effect of the optimizations. They used earlier inventory models/capacities (event-level 650-ticket pools) and the old hardcoded pool; keep them as baseline context rather than directly comparable benchmarks.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Run</th><th>Requests / concurrency</th><th>Outcomes</th><th>Latency</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Oversell race</strong> (curl+xargs)</td><td>750 / 50, event cap 650</td><td>650 × 201 · 100 × 409 · remaining 0</td><td>p50 16ms · p95 167ms · p99 236ms · ~359 req/s</td><td><code>scripts/stress.sh</code>; client overhead included</td></tr>
+            <tr><td><strong>Idempotency storm</strong></td><td>100 / 50, same user + same key</td><td>100 × 201 · 1 distinct booking · remaining −1</td><td>—</td><td>one reservation despite 100 concurrent retries</td></tr>
+            <tr><td><strong>Throughput</strong> (curl+xargs)</td><td>300 / 50, unique keys</td><td>300 × 201 · remaining 350</td><td>p50 31ms · p95 148ms · p99 204ms · ~337 req/s</td><td>full success path, curl client</td></tr>
+            <tr><td><strong>Ramp</strong> (Go loadtest)</td><td>2,000 / 200, cap 650</td><td>650 × 201 · 1,331 × 409 · 19 resets</td><td>avg 216ms · p50 181ms · p95 485ms · p99 710ms · ~895 req/s</td><td>first burst test before 50k run</td></tr>
+            <tr><td><strong>50k users — before optimization</strong></td><td>50,000 / 1,000, GA, cap 650</td><td>650 × 201 · 49,324 × 409 · 26 resets</td><td>avg 856ms · p50 720ms · p95 2,017ms · p99 2,818ms · max 5,290ms · ~1,157 req/s</td><td>single node, DB pool 25, sold-out writes+rollbacks</td></tr>
+            <tr><td><strong>50k users — optimized (this report)</strong></td><td>50,000 / 1,000, GA quota 500</td><td>500 × 201 · 49,500 × 409 · 621 resets retried · 0 final errors</td><td>avg 153ms · p50 112ms · <strong>p95 362ms</strong> · p99 1,187ms · max 2,544ms · ~6,481 req/s</td><td>pool 80/40, read-only sold-out fast path, same-key retries</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 8 Reproduce -->
+    <section class="doc-section" id="s8">
+      <h2><span class="num">08</span> Reproduce</h2>
+      <div class="codeblock"><p class="cap">1 · start Postgres, reset seed, create 50,000 mock users + ID file</p><button class="copy" type="button">Copy</button><pre>cd backend
+make reset-dev
+podman exec techcraft-postgres psql -U ticket -d ticket_booking -qAt -c "
+  INSERT INTO users (id, display_name, timezone, country_code)
+  SELECT ('40000000-0000-4000-8000-' || lpad(to_hex(g), 12, '0'))::uuid,
+         'Load User ' || g, 'UTC', 'US'
+  FROM generate_series(1, 50000) g
+  ON CONFLICT (id) DO NOTHING;"
+podman exec techcraft-postgres psql -U ticket -d ticket_booking -qAt -c "
+  SELECT '40000000-0000-4000-8000-' || lpad(to_hex(g), 12, '0')
+  FROM generate_series(1, 50000) g" &gt; /tmp/load_users.txt
+wc -l /tmp/load_users.txt   # 50000</pre></div>
+      <div class="codeblock"><p class="cap">2 · build &amp; run API for stress (quiet logs, release mode, tuned pool)</p><button class="copy" type="button">Copy</button><pre>go build -o /tmp/ticket_server ./cmd/server
+PORT=8080 APP_ENV=production LOG_LEVEL=error LOG_FILE=off RUN_REAPER=false \
+  DB_MAX_OPEN_CONNS=80 DB_MAX_IDLE_CONNS=40 /tmp/ticket_server</pre></div>
+      <div class="codeblock"><p class="cap">3 · run the 50k-user load test</p><button class="copy" type="button">Copy</button><pre>go run ./cmd/loadtest \
+  -requests 50000 -concurrency 1000 \
+  -users-file /tmp/load_users.txt \
+  -key-prefix load50k -timeout 30s -progress 2s</pre></div>
+      <div class="codeblock"><p class="cap">4 · verify DB invariants after the run</p><button class="copy" type="button">Copy</button><pre>podman exec techcraft-postgres psql -U ticket -d ticket_booking -tAc "
+  SELECT 'orders='||count(*) FROM orders;
+  SELECT 'order_items='||count(*) FROM order_items;
+  SELECT 'idem_keys='||count(*) FROM idempotency_keys;
+  SELECT 'remaining='||COALESCE(SUM(remaining),0) FROM inventory_buckets;
+  SELECT 'violations='||count(*) FROM event_invariant_violations;
+  SELECT 'orders_status='||status||':'||count(*) FROM orders GROUP BY status;
+  SELECT 'tier_remaining='||t.code||':'||COALESCE(SUM(b.remaining),0)
+    FROM ticket_tiers t LEFT JOIN inventory_buckets b ON b.tier_id=t.id
+    GROUP BY t.code ORDER BY t.code;"</pre></div>
+      <div class="codeblock"><p class="cap">Also: quick curl-based scenarios (oversell / idempotency / throughput)</p><button class="copy" type="button">Copy</button><pre>./scripts/stress.sh                       # all three scenarios
+MODE=oversell ./scripts/stress.sh
+CONCURRENCY=100 EXTRA=200 MODE=oversell ./scripts/stress.sh</pre></div>
+      <p style="font-size:13px;color:var(--muted)">Tooling: <code>backend/cmd/loadtest</code> (Go stdlib only), <code>backend/scripts/stress.sh</code> (curl + xargs). Details and commit history in <code>backend/README.md</code>.</p>
+      <div class="callout info">
+        <span class="label">Expected results with current per-tier schema</span>
+        The load test reserves the GA tier (quota <strong>500</strong>), leaving VIP 50 and Front Row 100 untouched. A clean GA-only 50k run therefore produces <strong>500 × 201</strong>, <strong>49,500 × 409</strong> and <code>remaining = 150</code> (GA 0 / VIP 50 / Front Row 100); the loadtest prints event capacity 650 / remaining 150. To exercise the full 650-ticket event, send mixed-tier payloads or raise tier quotas/buckets.
+      </div>
+    </section>
+
+  </div>
+
+  <footer class="footer">
+    Stress test report for commit <code>7bc17f7</code> (configurable DB pool + read-only sold-out fast path + same-key client retries) · companions: <a href="index.html">index.html</a>, <a href="architecture.html">architecture.html</a>, <a href="schema.html">schema.html</a>, <a href="api.html">api.html</a>.
+  </footer>
+</main>
+
+<script>
+(function () {
+  var body = document.body;
+  var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar a[href^="#"]'));
+  var sections = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  var ticking = false;
+
+  function syncActive(id) {
+    links.forEach(function (a) { a.classList.toggle('active', a.getAttribute('href') === '#' + id); });
+  }
+
+  window.addEventListener('scroll', function () {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(function () {
+      ticking = false;
+      var current = sections[0];
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getBoundingClientRect().top <= 140) current = sections[i];
+      }
+      if (current) syncActive(current.id);
+    });
+  }, { passive: true });
+
+  document.getElementById('menuBtn').addEventListener('click', function () { body.classList.toggle('nav-open'); });
+  document.getElementById('overlay').addEventListener('click', function () { body.classList.remove('nav-open'); });
+  links.forEach(function (a) { a.addEventListener('click', function () { body.classList.remove('nav-open'); }); });
+
+  document.querySelectorAll('.codeblock .copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var pre = btn.parentElement.querySelector('pre');
+      var text = pre ? pre.innerText : '';
+      function done(ok) {
+        btn.textContent = ok ? 'Copied ✓' : 'Copy failed';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+      } else {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text; document.body.appendChild(ta); ta.select();
+          document.execCommand('copy'); document.body.removeChild(ta); done(true);
+        } catch (e) { done(false); }
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>

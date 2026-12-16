@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ticket Booking System — Design &amp; Requirements</title>
+<style>
+  :root{
+    --bg:#f5f6fa; --surface:#ffffff; --ink:#0f172a; --body:#334155; --muted:#64748b;
+    --line:#e2e8f0; --accent:#4f46e5; --accent-soft:#eef2ff; --accent-ink:#3730a3;
+    --green:#047857; --green-bg:#ecfdf5; --amber:#b45309; --amber-bg:#fffbeb;
+    --red:#b91c1c; --red-bg:#fef2f2; --sidebar:#0f172a; --radius:14px;
+    --shadow:0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.05);
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--body);font-family:var(--sans);font-size:15.5px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  code{font-family:var(--mono);font-size:.86em;background:#f1f5f9;border:1px solid #e2e8f0;padding:1px 6px;border-radius:6px;color:#334155;white-space:nowrap}
+
+  /* Sidebar */
+  .sidebar{position:fixed;inset:0 auto 0 0;width:272px;background:var(--sidebar);color:#cbd5e1;padding:26px 18px 32px;overflow-y:auto;z-index:40;transition:transform .25s ease}
+  .brand{display:flex;align-items:center;gap:12px;padding:0 8px 22px;border-bottom:1px solid rgba(255,255,255,.09);margin-bottom:18px}
+  .brand-mark{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#22d3ee);display:grid;place-items:center;color:#fff;font-weight:800;font-size:14px;letter-spacing:.5px;flex:none}
+  .brand strong{display:block;color:#fff;font-size:14.5px;letter-spacing:-.01em}
+  .brand span{display:block;font-size:11.5px;color:#94a3b8;margin-top:1px}
+  .nav-group{display:none;flex-direction:column;gap:1px}
+  .nav-group.active{display:flex}
+  .nav-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.14em;color:#64748b;padding:6px 10px 8px;font-weight:700}
+  .sidebar a{display:block;color:#94a3b8;text-decoration:none;font-size:13px;padding:6px 10px;border-radius:8px;border-left:2px solid transparent;transition:all .15s}
+  .sidebar a:hover{color:#e2e8f0;background:rgba(255,255,255,.05)}
+  .sidebar a.active{color:#fff;background:rgba(99,102,241,.18);border-left-color:#818cf8}
+  .sidebar a.sub{padding-left:24px;font-size:12.5px}
+  .sidebar-foot{margin-top:26px;padding:14px 12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:12px;font-size:12px;color:#94a3b8;line-height:1.5}
+  .sidebar-foot strong{color:#e2e8f0;display:block;margin-bottom:2px;font-size:12px}
+
+  /* Main */
+  .main{margin-left:272px;min-height:100vh}
+  .topbar{display:none;position:sticky;top:0;z-index:30;background:rgba(15,23,42,.96);backdrop-filter:blur(8px);color:#fff;padding:12px 16px;align-items:center;gap:12px}
+  .topbar button{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:36px;height:36px;font-size:17px;cursor:pointer}
+  .topbar span{font-size:14px;font-weight:600}
+  .overlay{display:none;position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:35}
+
+  .hero{padding:46px 52px 28px;max-width:1180px}
+  .eyebrow{font-size:11.5px;text-transform:uppercase;letter-spacing:.16em;font-weight:700;color:var(--accent)}
+  .hero h1{font-size:clamp(28px,3.4vw,40px);letter-spacing:-.03em;line-height:1.12;color:var(--ink);margin:10px 0 12px;font-weight:800}
+  .hero p.lead{font-size:16.5px;color:var(--muted);max-width:720px;margin:0 0 20px}
+  .badges{display:flex;flex-wrap:wrap;gap:8px}
+  .badge{font-size:12px;font-weight:600;padding:5px 11px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:#475569}
+  .badge.accent{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent-ink)}
+  .badge.green{background:var(--green-bg);border-color:#a7f3d0;color:var(--green)}
+  .badge.amber{background:var(--amber-bg);border-color:#fde68a;color:var(--amber)}
+
+  .tabs{display:flex;gap:4px;padding:0 52px;max-width:1180px;border-bottom:1px solid var(--line);margin-bottom:6px}
+  .tab{appearance:none;background:none;border:none;border-bottom:2px solid transparent;padding:12px 16px;font:inherit;font-size:14px;font-weight:600;color:var(--muted);cursor:pointer;margin-bottom:-1px}
+  .tab:hover{color:var(--ink)}
+  .tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+
+  .panels{padding:20px 52px 90px;max-width:1180px}
+  .panel{display:none;animation:fade .2s ease}
+  .panel.active{display:block}
+  @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+
+  .doc-section{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:28px 32px;margin:0 0 18px;box-shadow:var(--shadow);scroll-margin-top:22px}
+  .doc-section h2{font-size:20px;letter-spacing:-.02em;color:var(--ink);margin:0 0 12px;font-weight:750;display:flex;align-items:baseline;gap:10px}
+  .doc-section h2 .num{font-size:12px;font-weight:700;color:var(--accent);background:var(--accent-soft);padding:3px 8px;border-radius:7px;letter-spacing:.02em;flex:none}
+  .doc-section h3{font-size:15px;color:var(--ink);margin:22px 0 8px;font-weight:700}
+  .doc-section p{margin:0 0 12px}
+  .doc-section ul,.doc-section ol{margin:0 0 12px;padding-left:22px}
+  .doc-section li{margin:5px 0}
+  .doc-section li strong{color:var(--ink)}
+  .doc-section > :last-child{margin-bottom:0}
+
+  .callout{border-radius:12px;padding:16px 18px;margin:14px 0;border:1px solid;font-size:14.5px}
+  .callout strong{color:inherit}
+  .callout .label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.12em;font-weight:800;margin-bottom:4px;opacity:.85}
+  .callout.rule{background:linear-gradient(135deg,#eef2ff,#f0f9ff);border-color:#c7d2fe;color:#312e81}
+  .callout.warn{background:var(--amber-bg);border-color:#fde68a;color:#78350f}
+  .callout.good{background:var(--green-bg);border-color:#a7f3d0;color:#065f46}
+  .callout.info{background:#f8fafc;border-color:var(--line);color:#334155}
+  .callout.rule strong{font-size:15.5px}
+
+  .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:12px 0 16px}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--surface)}
+  th{background:#f8fafc;text-align:left;font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);padding:10px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:10px 14px;border-bottom:1px solid #f1f5f9;vertical-align:top;line-height:1.5}
+  tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:#fafbff}
+  td strong{color:var(--ink)}
+  .col-num{width:36px;color:var(--muted);font-family:var(--mono);font-size:12px}
+
+  .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+  .card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:#fcfcfe}
+  .card h4{margin:0 0 6px;font-size:14px;color:var(--ink)}
+  .card p{margin:0;font-size:13.5px;color:var(--body)}
+  .card .tag{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:5px}
+
+  .steps{list-style:none;padding:0;margin:12px 0;display:flex;flex-direction:column;gap:10px;counter-reset:step}
+  .steps > li{position:relative;padding:14px 16px 14px 56px;border:1px solid var(--line);border-radius:12px;background:#fcfcfe;counter-increment:step;margin:0}
+  .steps > li::before{content:counter(step);position:absolute;left:16px;top:14px;width:26px;height:26px;border-radius:8px;background:var(--accent-soft);color:var(--accent-ink);font-size:12.5px;font-weight:800;display:grid;place-items:center}
+  .steps > li > strong:first-child{color:var(--ink);display:block;margin-bottom:2px}
+  .steps ul{margin:6px 0 0;padding-left:18px;font-size:13.5px}
+
+  .invariants{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}
+  .inv{font-size:12.5px;font-weight:600;background:#f8fafc;border:1px solid var(--line);padding:6px 11px;border-radius:9px;color:#334155}
+  .inv b{color:var(--accent);margin-right:4px}
+
+  .q-card{border:1px solid var(--line);border-radius:12px;padding:18px 20px;background:#fcfcfe;margin:10px 0}
+  .q-card .qhead{display:flex;gap:10px;align-items:baseline}
+  .q-card .qnum{font-family:var(--mono);font-size:12px;font-weight:700;color:var(--accent);flex:none}
+  .q-card h4{margin:0 0 6px;font-size:14.5px;color:var(--ink);font-weight:700}
+  .q-card p{margin:0 0 8px;font-size:14px}
+  .q-card .fallback{font-size:12.5px;color:#475569;background:#fff;border:1px dashed #cbd5e1;border-radius:9px;padding:8px 12px}
+  .q-card .fallback b{color:var(--ink)}
+  .group-title{font-size:12px;text-transform:uppercase;letter-spacing:.12em;font-weight:800;color:var(--muted);margin:26px 0 8px;display:flex;align-items:center;gap:10px}
+  .group-title::after{content:"";flex:1;height:1px;background:var(--line)}
+
+  .checklist{list-style:none;padding:0;margin:0}
+  .checklist li{position:relative;padding-left:26px;margin:7px 0}
+  .checklist li::before{content:"";position:absolute;left:0;top:6px;width:15px;height:15px;border-radius:4px;border:1.5px solid #94a3b8;background:#fff}
+  .dotlist{list-style:none;padding:0;margin:0}
+  .dotlist li{position:relative;padding-left:18px;margin:6px 0}
+  .dotlist li::before{content:"";position:absolute;left:2px;top:9px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+
+  .arch{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px 0;padding:16px;border:1px dashed #cbd5e1;border-radius:12px;background:#fcfcfe}
+  .arch .node{font-size:12.5px;font-weight:600;background:#fff;border:1px solid var(--line);padding:8px 12px;border-radius:9px;color:var(--ink);box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  .arch .node.src{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent-ink)}
+  .arch .arrow{color:#94a3b8;font-weight:700;font-size:13px}
+
+  .footer{max-width:1180px;padding:0 52px 46px;color:var(--muted);font-size:12.5px}
+  .footer a{color:var(--accent);text-decoration:none}
+
+  @media (max-width: 960px){
+    .sidebar{transform:translateX(-100%);width:280px}
+    body.nav-open .sidebar{transform:none;box-shadow:0 0 60px rgba(0,0,0,.4)}
+    body.nav-open .overlay{display:block}
+    .main{margin-left:0}
+    .topbar{display:flex}
+    .hero{padding:26px 20px 20px}
+    .tabs{padding:0 20px;overflow-x:auto}
+    .panels{padding:16px 20px 70px}
+    .doc-section{padding:20px 18px}
+    .footer{padding:0 20px 40px}
+    .grid-2{grid-template-columns:1fr}
+  }
+  @media print{
+    .sidebar,.topbar,.tabs,.overlay{display:none!important}
+    .main{margin:0}
+    .panels{padding:0}
+    .panel{display:block!important}
+    .doc-section{box-shadow:none;break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+
+<div class="overlay" id="overlay"></div>
+
+<aside class="sidebar" id="sidebar">
+  <div class="brand">
+    <div class="brand-mark">TB</div>
+    <div><strong>Ticket Booking</strong><span>Design &amp; Requirements · v1</span></div>
+  </div>
+
+  <nav>
+    <div class="nav-group active" data-nav="design">
+      <div class="nav-label">Design Document</div>
+      <a href="#s1" class="active">What we are building</a>
+      <a href="#s2">Assumptions</a>
+      <a href="#s3">How to start</a>
+      <a href="#s4">Domain model</a>
+      <a href="#s5">API contract</a>
+      <a href="#s6">Concurrency</a>
+      <a href="#s7">Idempotency</a>
+      <a href="#s8">Race-condition catalogue</a>
+      <a href="#s9">Global users</a>
+      <a href="#s10">Scale, HA &amp; p95</a>
+      <a href="#s11">User experience</a>
+      <a href="#s12">Testing strategy</a>
+      <a href="#s13">Pitfalls &amp; 5-day plan</a>
+      <a href="#s14">Open decisions</a>
+    </div>
+
+    <div class="nav-group" data-nav="requirements">
+      <div class="nav-label">Source Requirements</div>
+      <a href="#r1">General guidelines</a>
+      <a href="#r2">Goal</a>
+      <a href="#r3">Functional requirements</a>
+      <a href="#r4">Non-functional requirements</a>
+      <a href="#r5">Constraints &amp; guidance</a>
+      <a href="#r6">Consistency &amp; concurrency</a>
+      <a href="#r7">Testing &amp; questions</a>
+    </div>
+
+    <div class="nav-group" data-nav="questions">
+      <div class="nav-label">Clarifying Questions</div>
+      <a href="#q-critical">Critical</a>
+      <a href="#q-scope">Scope &amp; deliverables</a>
+      <a href="#q-nice">Nice to clarify</a>
+    </div>
+  </nav>
+
+  <div class="sidebar-foot">
+    <strong>Golden rule</strong>
+    Graded on judgment and correctness under concurrency — not feature count.
+    <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.09)">
+      <a href="architecture.html" style="color:#a5b4fc;font-weight:600;padding:0">Architecture Review v1 → v2 →</a><br><a href="schema.html" style="color:#a5b4fc;font-weight:600;padding:0">Database Schema →</a><br><a href="api.html" style="color:#a5b4fc;font-weight:600;padding:0">API Reference →</a><br><a href="stress-report.html" style="color:#fbbf24;font-weight:600;padding:0">Stress Test Report (50k users) →</a>
+    </div>
+  </div>
+</aside>
+
+<div class="topbar">
+  <button id="menuBtn" aria-label="Open navigation">☰</button>
+  <span>Ticket Booking System</span>
+</div>
+
+<main class="main">
+  <header class="hero">
+    <div class="eyebrow">Take Home Assignment · System Design</div>
+    <h1>Concert Ticket Booking System</h1>
+    <p class="lead">An end-to-end booking app with three ticket tiers, no double-booking under race conditions, and a written path to global scale. This page is the requirements brief and the design thinking — before any code.</p>
+    <div class="badges">
+      <span class="badge accent">React + TypeScript</span>
+      <span class="badge accent">Node.js + TypeScript</span>
+      <span class="badge">PostgreSQL</span>
+      <span class="badge">VIP $100 · Front Row $50 · GA $10</span>
+      <span class="badge green">99.99% design intent</span>
+      <span class="badge amber">5-day due date</span>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button class="tab active" data-tab="design" role="tab">Design Document</button>
+    <button class="tab" data-tab="requirements" role="tab">Requirements</button>
+    <button class="tab" data-tab="questions" role="tab">Questions</button>
+  </div>
+
+  <div class="panels">
+
+    <!-- ============================= DESIGN TAB ============================= -->
+    <div class="panel active" data-panel="design" id="panel-design">
+
+      <section class="doc-section" id="s1">
+        <h2><span class="num">01</span> What we are actually building</h2>
+        <p>A single "vertical slice" product:</p>
+        <ul>
+          <li><strong>Catalog</strong> — one concert event with capacity + remaining inventory, and three price tiers: VIP ($100), Front Row ($50), GA ($10).</li>
+          <li><strong>Booking</strong> — a user picks 1+ quantity per tier and submits a booking.</li>
+          <li><strong>Payment (simulated)</strong> — can succeed or fail; no real provider.</li>
+          <li><strong>UI</strong> — clean, functional; shows availability, lets you book, shows the result.</li>
+          <li><strong>Users</strong> — mocked identities; no auth or user management.</li>
+          <li><strong>The hard part</strong> — under concurrent requests, the system must never sell more tickets than exist and never double-book, and retries must not double-charge.</li>
+        </ul>
+        <p>Everything else (auth, real payments, multi-region HA, 1M-user infrastructure) is either explicitly out of scope or asked for as <strong>written design intent in the README</strong>, not implemented.</p>
+        <div class="callout rule">
+          <span class="label">The golden rule for this assignment</span>
+          <strong>The evaluator is grading judgment and correctness under concurrency, not feature count.</strong>
+          Spend effort on the booking invariant + a clear README explaining trade-offs.
+        </div>
+      </section>
+
+      <section class="doc-section" id="s2">
+        <h2><span class="num">02</span> Assumptions we start with</h2>
+        <p>Recorded here so they can be revisited when answers to the questions arrive. Answers still pending from <code>amars@techkraftinc.com</code>.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th class="col-num">#</th><th>Ambiguity</th><th>Working assumption</th></tr></thead>
+            <tbody>
+              <tr><td class="col-num">1</td><td>Inventory model</td><td>Tier capacity pools (counts), not numbered seats</td></tr>
+              <tr><td class="col-num">2</td><td>Holds</td><td>Short reservation with TTL during checkout, atomic confirm</td></tr>
+              <tr><td class="col-num">3</td><td>Payment</td><td>Simulated, synchronous in-request, with visible failure path</td></tr>
+              <tr><td class="col-num">4</td><td>Orders</td><td>One order can contain multiple tiers</td></tr>
+              <tr><td class="col-num">5</td><td>Idempotency</td><td>Client sends <code>Idempotency-Key</code>; server stores and replays result</td></tr>
+              <tr><td class="col-num">6</td><td>Limits</td><td>Max N per tier per order (e.g. 6), validated server-side</td></tr>
+              <tr><td class="col-num">7</td><td>Event scope</td><td>One seeded concert, schema event-scoped</td></tr>
+              <tr><td class="col-num">8</td><td>Users</td><td>Mock user picker; user id in a header</td></tr>
+              <tr><td class="col-num">9</td><td>Seed data</td><td>Enough inventory to expose contention (e.g. 50 / 100 / 500)</td></tr>
+              <tr><td class="col-num">10</td><td>Deployment</td><td>Docker Compose locally + README; optional free deploy</td></tr>
+              <tr><td class="col-num">11</td><td>Scale / HA / perf</td><td>README-only design discussion + runnable race demo script</td></tr>
+              <tr><td class="col-num">12</td><td>Currency</td><td>USD everywhere, fixed</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout warn">
+          <span class="label">Most expensive to retrofit</span>
+          <strong>#1 (pools vs numbered seats)</strong> and <strong>#2 (holds vs direct decrement)</strong> — answer those first. Both change schema, API and UI.
+        </div>
+      </section>
+
+      <section class="doc-section" id="s3">
+        <h2><span class="num">03</span> How to start — a repeatable playbook</h2>
+        <p>Most open-ended engineering tasks fail in the same order. Start at the top.</p>
+        <ol class="steps">
+          <li>
+            <strong>Step 0 — Extract requirements &amp; unknowns</strong>
+            Turn the PDF into <code>REQUIREMENTS.md</code>; turn ambiguities into <code>QUESTIONS.md</code>, with fallback assumptions so work is never blocked on a reply.
+          </li>
+          <li>
+            <strong>Step 1 — Name the invariants before any schema</strong>
+            Write the properties the system must never violate — these become concurrency test assertions:
+            <div class="invariants">
+              <span class="inv"><b>I1</b> no oversell — confirmed + held + remaining = capacity, remaining ≥ 0</span>
+              <span class="inv"><b>I2</b> a unit is sold to at most one order</span>
+              <span class="inv"><b>I3</b> totals computed server-side, never trusted from client</span>
+              <span class="inv"><b>I4</b> same idempotency key → same result, charged once</span>
+              <span class="inv"><b>I5</b> multi-tier order is all-or-nothing</span>
+              <span class="inv"><b>I6</b> a hold is confirmed, released or expired — exactly once</span>
+            </div>
+          </li>
+          <li>
+            <strong>Step 2 — Sketch the state machine</strong>
+            Order: <code>DRAFT → PENDING_PAYMENT → PAID</code> (or <code>FAILED</code> / <code>EXPIRED</code>).<br>
+            Hold: <code>HELD → CONFIRMED</code> (or <code>RELEASED</code> / <code>EXPIRED</code>) — never backwards. Map every API error to a state the user can understand.
+          </li>
+          <li>
+            <strong>Step 3 — Design the contract (data + API) before UI</strong>
+            Agree on schema and endpoints (sections 04–05). A UI built against a frozen contract can be built in parallel with the backend.
+          </li>
+          <li>
+            <strong>Step 4 — Build and prove the hard part first</strong>
+            Schema + seed → booking endpoint with atomic decrement + transaction → a race test firing many parallel bookings at a small pool asserting exactly <em>capacity</em> succeed → <em>then</em> layer idempotency, holds, simulated payment, UI.
+            <ul>
+              <li><strong>Why first?</strong> If the invariant holds under parallel requests, the rest is plumbing. If it doesn't, everything built on top is unsafe. Prove the core on day 1–2, not day 5.</li>
+            </ul>
+          </li>
+          <li>
+            <strong>Step 5 — Build the UI against real states</strong>
+            Catalog → quantity picker → checkout → payment result → confirmation. Every non-happy state (sold out, conflict, expired hold, payment failed, retry) needs a designed screen.
+          </li>
+          <li>
+            <strong>Step 6 — README last-but-continuous</strong>
+            Commit small, descriptive commits from commit #1. README covers: run steps, decisions and trade-offs, concurrency design, scale/HA/p95 discussion, race-test demo, known limits.
+          </li>
+          <li>
+            <strong>Step 7 — Timebox and stop</strong>
+            Fixed personal deadline before the real one (day 4 review, day 5 readme/polish). Do not start new features after that; spend time on clarity and docs instead.
+          </li>
+        </ol>
+      </section>
+
+      <section class="doc-section" id="s4">
+        <h2><span class="num">04</span> Domain model</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Entity</th><th>Key fields (mental model)</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Event</strong></td><td>id, name, starts_at, venue, timezone</td><td>Single seeded concert; timezone for display</td></tr>
+              <tr><td><strong>TicketTier</strong></td><td>id, code (VIP / FRONT_ROW / GA), name, price_cents, capacity, max_per_order</td><td>Global pricing, per-order limits and tier quota (VIP 50 / Front Row 100 / GA 500); inventory buckets per event×tier</td></tr>
+              <tr><td><strong>Inventory</strong></td><td>inventory_buckets (event_id, tier_id, capacity, remaining)</td><td>4 buckets per event×tier; per-tier availability = SUM(remaining); check constraints remaining ≥ 0, ≤ capacity</td></tr>
+              <tr><td><strong>User</strong></td><td>id, display_name</td><td>Mocked; no auth</td></tr>
+              <tr><td><strong>Hold</strong></td><td>id, user_id, tier_id, qty, status, expires_at</td><td>Optional reservation with TTL</td></tr>
+              <tr><td><strong>Order</strong></td><td>id, user_id, status, total_cents, idempotency_key</td><td>Created in the same transaction as inventory decrement</td></tr>
+              <tr><td><strong>OrderItem</strong></td><td>order_id, tier_id, qty, unit_price_cents</td><td>Price snapshot at booking time</td></tr>
+              <tr><td><strong>IdempotencyKey</strong></td><td>key, user_id, request_hash, status, response_snapshot, created_at</td><td>Unique per user + key</td></tr>
+              <tr><td><strong>Payment</strong></td><td>id, order_id, status, attempt_ref</td><td>Simulated charge; status mirrors provider result</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li>Per event × tier: <code>SUM(inventory_buckets.remaining) = ticket_tiers.capacity − SUM(active HELD/CONFIRMED qty for that tier)</code>. <code>booked = tier.capacity − remaining</code> must match the ledger; event totals sum across tiers. The <code>event_invariant_violations</code> view asserts this.</li>
+          <li>Money is integer cents everywhere. Never floats.</li>
+          <li>Price is snapshotted into order items so a later price change does not rewrite history.</li>
+          <li>Store times in UTC; convert to the user's timezone only in the UI.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="s5">
+        <h2><span class="num">05</span> API contract (shape, not implementation)</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Method &amp; path</th><th>Purpose</th><th>Errors</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /api/events/:id</code></td><td>Event + tiers + live availability</td><td>404</td></tr>
+              <tr><td><code>GET /api/bookings/:id</code></td><td>Booking status / confirmation</td><td>404</td></tr>
+              <tr><td><code>POST /api/bookings</code></td><td>Reserve tickets / hold (<code>Idempotency-Key</code> required) → <code>201 PENDING_PAYMENT</code> + <code>paymentUrl</code></td><td>400 validation · 404 event/user · 409 sold out / in progress · 422 key reused · 500</td></tr>
+              <tr><td><code>POST /api/bookings/:id/payment</code></td><td>Pay a reserved booking (simulated <code>paymentToken</code>, state-idempotent)</td><td>200 PAID · 400 · 402 payment failed · 403 forbidden · 404 · 409 payment in progress / not payable · 410 hold expired · 500</td></tr>
+              <tr><td><code>GET /api/users/:id/bookings</code></td><td>"My bookings" for the mock user</td><td>404</td></tr>
+              <tr><td>Dev-only reset / seed</td><td>Restore deterministic demo state</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Request body:</strong> event id, list of <code>{ tierId, qty }</code>; user identity via mock header.<br>
+        <strong>Response:</strong> order id, status, per-tier line items, total, remaining availability.</p>
+        <p>Rules baked into the contract:</p>
+        <ul>
+          <li>Server recomputes total; client-sent prices are ignored.</li>
+          <li>Quantities must be positive integers within limits.</li>
+          <li><code>409</code> is the normal outcome for a lost race — the UI treats it as "sold out / try again", not a crash.</li>
+          <li>Every retry uses the same idempotency key, so the client can safely retry on timeout.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="s6">
+        <h2><span class="num">06</span> Concurrency — preventing double-booking</h2>
+
+        <h3>6.1 The wrong way (and why it seems to work)</h3>
+        <p>Read remaining → check it's enough → subtract in application code → write back. Under concurrency two requests read the same value and both write back, one overwriting the other: <strong>lost update → oversell</strong>. It passes every single-user test.</p>
+
+        <h3>6.2 The options</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Option</th><th>How it works</th><th>Pros</th><th>Cons / when to use</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Atomic conditional decrement (bucketed)</strong></td><td>One SQL statement decrements a per-tier bucket row only when <code>remaining &gt;= qty</code>, returning affected rows. Row lock held by DB for the statement.</td><td>Simple, fast, no lost update, no app-side locking; 4 buckets per event×tier spread contention</td><td>Contention per bucket; split fallback when fragmented</td></tr>
+              <tr><td><strong>Pessimistic row lock</strong></td><td>Lock tier row(s) via SELECT&nbsp;FOR&nbsp;UPDATE, then check + update + insert order in same tx</td><td>Works, clear</td><td>Easier to misorder locks → deadlock; lock held longer</td></tr>
+              <tr><td><strong>Serializable isolation + retry</strong></td><td>DB detects conflicts, app retries</td><td>Strong guarantee</td><td>Aborts under contention; needs retry policy</td></tr>
+              <tr><td><strong>Optimistic (version column)</strong></td><td>Read version, update only if unchanged</td><td>Fine for low contention</td><td>Retry storms on hot rows</td></tr>
+              <tr><td><strong>Seat rows + unique constraint</strong></td><td>One row per seat; state column; constraint prevents duplicates</td><td>Required for assigned seating; great UX</td><td>More rows, complex selection logic</td></tr>
+              <tr><td><strong>Redis / in-memory lock</strong></td><td>Distributed lock around the check</td><td>Feels distributed</td><td><strong>Wrong source of truth</strong> — expired lock or GC pause double-sells; needs fencing tokens at DB; extra failure mode</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout good">
+          <span class="label">Chosen default — capacity pools</span>
+          A Postgres transaction containing (a) idempotency claim + validation, (b) order/payment/HELD item inserts, (c) per-tier bucket allocations (<code>UPDATE inventory_buckets ... WHERE remaining &gt;= qty</code>, random bucket then split fallback) recorded in <code>booking_allocations</code>, (d) the <code>201 PENDING_PAYMENT</code> idempotency snapshot — all committed together. The database row lock is the actual mutex; per-bucket <code>remaining &ge; 0</code> and <code>remaining &le; capacity</code> check constraints are the backstop. Payment is a separate route (<code>POST /api/bookings/:id/payment</code>) that charges outside the DB transaction and confirms/releases/refunds.
+        </div>
+        <div class="callout info">
+          <span class="label">If numbered seats are confirmed instead</span>
+          One row per seat + conditional status update under a unique constraint, selecting seats with row-level locking that skips already-locked rows.
+        </div>
+
+        <h3>6.3 Multi-tier atomicity and deadlock safety</h3>
+        <p>One order touching VIP and GA allocates from both tiers' bucket sets inside one transaction. Bucket updates across a release/expiry are applied in canonical <code>(event_id, bucket_no)</code> order, and multi-bucket fallback splits within one tier in <code>bucket_no</code> order, keeping lock acquisition deterministic. Single-bucket fast paths touch one row only. The whole reservation rolls back if any tier cannot be satisfied.</p>
+
+        <h3>6.4 Holds (implemented)</h3>
+        <ul>
+          <li>Reserve decrements the requested tier's bucket(s) atomically and inserts <code>HELD</code> rows with <code>expires_at</code>; <code>booking_allocations</code> records exactly which buckets were consumed.</li>
+          <li>Pay route claims the payment row <code>PENDING → PROCESSING</code>, then transitions <code>HELD → CONFIRMED</code> with a conditional update requiring <code>expires_at &gt; now()</code> — using the <strong>database clock</strong>, never the app server clock.</li>
+          <li>Expiry is handled by a leased reaper batch (<code>HELD → EXPIRED</code> + restore allocated buckets) and by the pay route's hold-expiry check before charging.</li>
+          <li>Releasing is idempotent: conditional transitions guarantee a hold is released/expired once even if reaper and payment path race. Exactly one wins; bucket inventory is restored once.</li>
+        </ul>
+
+        <h3>6.5 Payment is its own route</h3>
+        <p>Paying calls an external payment provider, so it must not happen inside the reserve transaction. Implemented flow: <code>POST /api/bookings</code> reserves (short tx) and returns <code>paymentUrl</code> → <code>POST /api/bookings/:id/payment</code> claims the payment (<code>PENDING → PROCESSING</code>), charges outside the transaction, then confirms (short tx) or releases/compensates. If the hold expired before confirm, the simulated charge is refunded (<code>REFUNDED</code>) and <code>410 HOLD_EXPIRED</code> returned.</p>
+      </section>
+
+      <section class="doc-section" id="s7">
+        <h2><span class="num">07</span> Idempotency — retries must not double-charge</h2>
+        <ol class="steps">
+          <li><strong>Client generates a fresh <code>Idempotency-Key</code> per checkout attempt</strong> and keeps it across retries.</li>
+          <li><strong>Server tries to insert a key record</strong> unique per (user, key) as <code>IN_PROGRESS</code>.</li>
+          <li><strong>If the insert conflicts:</strong>
+            <ul>
+              <li><code>COMPLETED</code> → return the stored response snapshot (same status and body).</li>
+              <li><code>IN_PROGRESS</code> → the first request is still running; do not charge twice. Return a retryable status (e.g. 409 / 425 with Retry-After) or wait briefly for the result.</li>
+              <li>Request body hash differs from the stored hash → 422 (key reused for a different booking).</li>
+            </ul>
+          </li>
+          <li><strong>On completion</strong>, store status + response snapshot in the same transaction as the booking.</li>
+        </ol>
+        <div class="callout warn">
+          <span class="label">Why it matters</span>
+          A client that times out at 499ms (the p95 budget) will retry. Without idempotency, that retry is a second booking and possibly a second charge.
+        </div>
+      </section>
+
+      <section class="doc-section" id="s8">
+        <h2><span class="num">08</span> Race-condition catalogue — symptom → cause → fix</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th class="col-num">#</th><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
+            <tbody>
+              <tr><td class="col-num">1</td><td>More tickets sold than capacity</td><td>Check-then-act / lost update</td><td>Atomic conditional decrement inside one tx; DB check constraint <code>remaining &gt;= 0</code></td></tr>
+              <tr><td class="col-num">2</td><td>Double-click creates two orders</td><td>No request de-duplication</td><td>Required idempotency key generated per checkout attempt</td></tr>
+              <tr><td class="col-num">3</td><td>Retry after timeout double-charges</td><td>Server processes both requests</td><td>Idempotency record + stored response; provider charge keyed by order</td></tr>
+              <tr><td class="col-num">4</td><td>Partial order: VIP booked, GA failed</td><td>Separate transactions per tier</td><td>One transaction per order; rollback all on any failure</td></tr>
+              <tr><td class="col-num">5</td><td>Deadlocks between concurrent multi-tier orders</td><td>Tiers locked in different order</td><td>Sort tier ids before updating; retry once on deadlock error</td></tr>
+              <tr><td class="col-num">6</td><td>Oversell when counter is cached in Redis</td><td>Cache treated as truth / race on cache</td><td>DB is source of truth; cache only for display reads with short TTL</td></tr>
+              <tr><td class="col-num">7</td><td>Hold released while being confirmed</td><td>Reaper and confirm race</td><td>Conditional state transition (<code>HELD → CONFIRMED</code> only if unexpired); exactly one wins</td></tr>
+              <tr><td class="col-num">8</td><td>Hold released twice / remaining inflated</td><td>Two reapers release the same hold</td><td>Conditional transition to <code>EXPIRED</code>; increment only on the winning transition</td></tr>
+              <tr><td class="col-num">9</td><td>Expiry fires early / late across nodes</td><td>App-clock skew</td><td>Use database time for <code>expires_at</code> checks</td></tr>
+              <tr><td class="col-num">10</td><td>User sees "available" then booking returns 409</td><td>Read replica lag or cached availability</td><td>Show counts as approximate; handle 409 with friendly refresh; don't cache writes</td></tr>
+              <tr><td class="col-num">11</td><td>Reaper crashes mid-release</td><td>Worker died between steps</td><td>Idempotent single-transition releases; lease/lock on worker; lazy expiry fallback</td></tr>
+              <tr><td class="col-num">12</td><td>Payment succeeds but booking never confirms</td><td>Network / DB failure after charge</td><td>Provider idempotency + reconciliation job; compensation / refund; outbox for state</td></tr>
+              <tr><td class="col-num">13</td><td>Retry storm after a slow response</td><td>50k users retrying at once</td><td>Idempotency, rate limits, Retry-After, exponential backoff + jitter in client</td></tr>
+              <tr><td class="col-num">14</td><td>Hot tier row becomes bottleneck</td><td>All decrement attempts serialize on one row</td><td>Bucketed counters (split pool into sub-buckets) or queue / waiting room</td></tr>
+              <tr><td class="col-num">15</td><td>Sold out but request still succeeded</td><td>Condition used <code>remaining &gt; 0</code> instead of <code>&gt;= qty</code></td><td>Correct predicate + check constraint + tests with qty &gt; 1</td></tr>
+              <tr><td class="col-num">16</td><td>Client sends negative / huge quantity or fake price</td><td>Trusting client input</td><td>Server-side validation (positive int, max per order, price from catalog)</td></tr>
+              <tr><td class="col-num">17</td><td>Phantom success after client timeout</td><td>Server still processing when client gave up</td><td>Idempotent retry returns the eventual result; client reconciles by order id</td></tr>
+              <tr><td class="col-num">18</td><td>Counter drifts from actual bookings</td><td>Denormalized counter bug / manual edit</td><td>Invariant check job: <code>capacity - remaining = sum(confirmed qty)</code>; alert on drift</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="s9">
+        <h2><span class="num">09</span> Global users</h2>
+        <p>Requirements only ask for "users can be anywhere, display in USD". Design implications:</p>
+        <ul>
+          <li><strong>Currency:</strong> integer cents, USD display, locale-aware formatting on the client (grouping / decimals) without changing the underlying amount.</li>
+          <li><strong>Time:</strong> store UTC; render event time in each user's local timezone / timezone name.</li>
+          <li><strong>Latency:</strong> a globally distributed audience means RTT to a single home-region primary can eat much of the 500ms budget. Reads of catalog / availability can be served from regional read replicas or CDN edge (briefly stale); writes go to the primary. For a real system: write to the nearest region with event-partitioned ownership, or accept writes hit the home region and keep the write path to a single round trip.</li>
+          <li><strong>Fairness:</strong> a global on-sale creates a spike from all timezones at once — a waiting room / admissions queue is the usual answer, documented rather than built.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="s10">
+        <h2><span class="num">10</span> Scaling, availability and performance <span class="badge" style="font-size:11px;font-weight:600">written design intent</span></h2>
+        <p>Targets: ~1M DAU, ~50k concurrent at peak, p95 booking &lt; 500ms, 99.99% availability. Implemented so far: correctness core, per-tier bucketed inventory, configurable DB pool and a read-only sold-out fast path (measured p95 362ms in a single-node 50k-user / 1,000-in-flight load test — see <a href="stress-report.html">stress-report.html</a>). Horizontal scale, edge caching, admission control and multi-AZ/region HA remain written design intent for the production target.</p>
+
+        <h3>10.1 Scale &amp; p95 &lt; 500ms</h3>
+        <ul>
+          <li><strong>Stateless API tier:</strong> horizontally scaled Node instances behind a load balancer, no sticky sessions (state lives in the DB / shared cache).</li>
+          <li><strong>Read path:</strong> catalog and availability are read-heavy and cacheable. Cache at the edge / CDN and in-process with short TTL (e.g. 1–5s); serve from read replicas. Exact counts are advisory — the booking transaction is authoritative.</li>
+          <li><strong>Write path:</strong> keep transactions short and index-aligned (lookup by primary key). Avoid external calls inside the transaction in production. Use connection pooling (e.g. PgBouncer) so thousands of API workers don't exhaust DB connections.</li>
+          <li><strong>Hot-row contention:</strong> one tier row limits write throughput to the DB's row-update rate. Implemented: each tier's capacity is split into 4 per-event buckets (<code>inventory_buckets</code>) decremented atomically at random with split fallback; production adds more buckets per tier, a paced queue/batched decrements, and a virtual waiting room for admission control.</li>
+          <li><strong>Admissions control:</strong> 50k concurrent users cannot all transact at once; a waiting room with a token bucket paced to measured capacity protects the DB and gives predictable p95 for admitted users.</li>
+          <li><strong>Backpressure &amp; limits:</strong> per-user rate limits, request size limits, timeouts, circuit breakers around the payment simulator, bounded retries with jitter.</li>
+          <li><strong>Measurement:</strong> define SLOs (success rate, p95 / p99 latency, hold expiry rate, queue depth); dashboards + alerts. "p95 &lt; 500ms" must be measured at the load profile it refers to — state the assumed request mix.</li>
+        </ul>
+
+        <h3>10.2 99.99% availability (≈ 52 minutes downtime per year)</h3>
+        <ul>
+          <li><strong>No single point of failure:</strong> multiple API instances across availability zones, managed Postgres with synchronous standby and automated failover, load balancer health checks.</li>
+          <li><strong>Multi-AZ before multi-region:</strong> the DB primary is the only write master; replica serves reads and is promoted on failure. Multi-region active-active is explicitly out of scope.</li>
+          <li><strong>Deployments:</strong> rolling / blue-green with health gates; migrations backward-compatible (expand / contract) so old and new code can run simultaneously.</li>
+          <li><strong>Graceful degradation:</strong> if booking is down, serve a cached "availability read-only + try again" page instead of total failure; payment simulator timeout → clear retry path.</li>
+          <li><strong>Durability &amp; recovery:</strong> automated backups + point-in-time recovery, tested restore runbook, idempotency and outbox tables so replays are safe after failover.</li>
+          <li><strong>Error budget &amp; ops:</strong> monitoring, alerting, runbooks, incident process, postmortems. Four nines is a process property, not a code property.</li>
+        </ul>
+
+        <h3>10.3 Architecture sketch</h3>
+        <div class="arch">
+          <span class="node src">React / TS client</span><span class="arrow">→</span>
+          <span class="node">CDN / edge cache</span><span class="arrow">→</span>
+          <span class="node">Load balancer</span><span class="arrow">→</span>
+          <span class="node src">Stateless API pods</span><span class="arrow">→</span>
+          <span class="node">Postgres primary (writes)</span><span class="arrow">+</span>
+          <span class="node">Read replica (reads)</span>
+        </div>
+        <p>Plus a background worker (hold reaper, reconciliation) and a simulated payment module. A cache layer (in-process / Redis) is used only for display reads, never as the inventory source of truth.</p>
+      </section>
+
+      <section class="doc-section" id="s11">
+        <h2><span class="num">11</span> User experience</h2>
+        <ul>
+          <li><strong>Catalog:</strong> event header, three tier cards with price, remaining count (approximate ok), sold-out state, quantity stepper respecting limits.</li>
+          <li><strong>Checkout:</strong> order summary with server-computed total, mock user identity, simulated payment choice (success / failure), disabled state while submitting to prevent double-click (server-side idempotency is the real protection).</li>
+          <li><strong>Result:</strong> confirmed order with id and line items; failure states explained in plain language (sold out, expired reservation, payment declined, network retry).</li>
+          <li><strong>Non-happy paths are the demo:</strong> lost race (409), payment failure (402), hold expiry.</li>
+          <li><strong>Global:</strong> times in the user's timezone, USD formatting, responsive layout, keyboard-usable controls and sufficient contrast.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="s12">
+        <h2><span class="num">12</span> Testing strategy</h2>
+        <ul>
+          <li><strong>Unit:</strong> pricing, quantity validation, state transitions, idempotency hash logic.</li>
+          <li><strong>Integration:</strong> API + real Postgres; multi-tier order; rollback on payment failure.</li>
+          <li><strong>Concurrency (the centerpiece):</strong>
+            <ul>
+              <li>N parallel booking attempts for K remaining tickets → exactly K succeed, remaining = 0, never negative, no order references a sold-out unit.</li>
+              <li>Concurrent requests with the same idempotency key → one order, one charge, identical responses.</li>
+              <li>Multi-tier parallel orders → no deadlocks leaked to clients, all-or-nothing.</li>
+              <li>Hold expiry vs confirm race → exactly one outcome.</li>
+            </ul>
+          </li>
+          <li><strong>Invariant checks:</strong> after every test, <code>capacity - remaining = confirmed qty</code> and <code>remaining &ge; 0</code>.</li>
+          <li><strong>Load smoke test (optional):</strong> k6 / autocannon run to report p95 at a stated concurrency.</li>
+          <li><strong>Bonus value:</strong> the race script is runnable by the evaluator (<code>npm run test:race</code>) and documented in the README.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="s13">
+        <h2><span class="num">13</span> Process pitfalls &amp; 5-day plan</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Pitfall</th><th>Why it hurts</th><th>How to move on</th></tr></thead>
+            <tbody>
+              <tr><td>Building UI / auth / polish before proving the race behavior</td><td>Hard part left to day 5; may discover fundamental flaw</td><td>Vertical slice: DB + booking + race test first</td></tr>
+              <tr><td>Overengineering (real auth, real payments, k8s, multi-region)</td><td>Burns days for zero evaluation credit</td><td>Treat non-required items as README design only</td></tr>
+              <tr><td>Gold-plating the UI</td><td>"Clean, functional" is the bar</td><td>Timebox UI; focus on states + errors</td></tr>
+              <tr><td>No written assumptions; waiting on email answers</td><td>Blocks progress or causes rework</td><td>Adopt fallbacks, label them in README</td></tr>
+              <tr><td>Late first commit / giant final commit</td><td>Guidelines explicitly grade commit history</td><td>Commit per logical step from hour one</td></tr>
+              <tr><td>README left for the end</td><td>README is a graded deliverable, not an afterthought</td><td>Write sections continuously as decisions are made</td></tr>
+              <tr><td>Testing only the happy path</td><td>Concurrency bug invisible in single-user tests</td><td>Parallel test is a day-1 deliverable</td></tr>
+              <tr><td>Holding DB tx during a slow external call</td><td>Latency &amp; lock contention at scale</td><td>Simulate payment locally; document real pattern</td></tr>
+              <tr><td>Trying to make an in-memory store safe</td><td>Locking / idempotency harder than DB constraints</td><td>Use Postgres transactions</td></tr>
+              <tr><td>Scope creep from open-endedness</td><td>Nothing finished well</td><td>Freeze scope at day 4; polish and document after</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Suggested 5-day plan</h3>
+        <div class="grid-2">
+          <div class="card"><span class="tag">Day 1</span><h4>Prove the core</h4><p>Requirements → assumptions → schema → booking transaction + parallel race test.</p></div>
+          <div class="card"><span class="tag">Day 2</span><h4>Correctness layers</h4><p>Idempotency, simulated payment, holds (if chosen), error semantics.</p></div>
+          <div class="card"><span class="tag">Day 3</span><h4>End-to-end UI</h4><p>Frontend against real API, all states; seed / reset tooling.</p></div>
+          <div class="card"><span class="tag">Day 4</span><h4>Tests &amp; docs</h4><p>Integration / concurrency test suite, load smoke test, refine README decisions and trade-offs.</p></div>
+          <div class="card"><span class="tag">Day 5</span><h4>Scale &amp; polish</h4><p>README scale / HA / p95 / 99.99% sections, race demo, polish, final review, submit. Buffer for anything slipped.</p></div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="s14">
+        <h2><span class="num">14</span> Decisions locked in the build</h2>
+        <ol>
+          <li><strong>Pools vs numbered seats</strong> → capacity pools per tier (VIP 50 / Front Row 100 / GA 500), no seats.</li>
+          <li><strong>Holds with TTL</strong> → hold rows live on <code>order_items</code> (<code>HELD</code>) with DB-clock expiry, conditional transitions, reaper + lazy expiry.</li>
+          <li><strong>Reserve vs pay</strong> → two routes: <code>POST /api/bookings</code> reserves (idempotent, returns <code>paymentUrl</code>), <code>POST /api/bookings/:id/payment</code> charges outside the tx and confirms/releases/refunds (state-idempotent, <code>PROCESSING</code> claim).</li>
+          <li><strong>Inventory sharding</strong> → 4 buckets per event×tier (<code>inventory_buckets</code> + <code>booking_allocations</code>), random fast path + split fallback.</li>
+          <li><strong>Single event vs multi-event</strong> → single seeded event, but event×tier buckets support multiple events with shared tier quotas.</li>
+          <li><strong>Stack</strong> → Go + Gin + GORM + PostgreSQL (podman), zap logging, React + TS frontend next.</li>
+        </ol>
+        <div class="callout good">
+          <span class="label">Implemented</span>
+          Schema (6 migrations), reserve/pay routes, bucketed per-tier inventory, idempotency, reaper, logging, tests, stress scripts and docs are in place.
+        </div>
+      </section>
+    </div>
+
+    <!-- ============================= REQUIREMENTS TAB ============================= -->
+    <div class="panel" data-panel="requirements" id="panel-requirements">
+      <section class="doc-section" id="r1">
+        <h2><span class="num">A</span> General guidelines</h2>
+        <ul class="dotlist">
+          <li><strong>Due date:</strong> 5 days from when you receive this assignment.</li>
+          <li><strong>Readme:</strong> Use GitHub with clear commit history. Include a top-level <code>README.md</code> with run steps. Please provide a summary of trade-offs and decisions made as well.</li>
+          <li><strong>What we evaluate:</strong> code clarity, correctness, trade-off thinking, availability + reliability (just describe how this would be achieved when the system scales), user experience, and documentation.</li>
+          <li><strong>Testing:</strong> comprehensive testing is a bonus but not required.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="r2">
+        <h2><span class="num">B</span> Goal</h2>
+        <p>Build an end-to-end concert ticket booking app with a <strong>React + TypeScript</strong> frontend and a <strong>Node.js (TypeScript)</strong> backend. Prevent double-booking, support a global user base (this means users can be globally distributed), and present a clean, functional UI (does not have to be fancy). Users can be mocked, we don't need to see user management logic. This exercise is intentionally open-ended to see what technical design decisions you would make.</p>
+      </section>
+
+      <section class="doc-section" id="r3">
+        <h2><span class="num">C</span> Functional requirements</h2>
+        <ul class="checklist">
+          <li><strong>Ticket Catalog &amp; Tiers:</strong> VIP, Front Row, general admission (GA). Pricing: VIP = $100, Front Row = $50, GA = $10.</li>
+          <li><strong>Availability:</strong> UI to view all available tickets (required) and quantities per tier (optional).</li>
+          <li><strong>Booking:</strong> UI &amp; API to book tickets (1+ quantity per tier).</li>
+          <li><strong>No Double-Booking:</strong> two users must not be able to book the same ticket at the same time.</li>
+          <li><strong>Global Users:</strong> users may book from any country (assume a single currency display in USD).</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="r4">
+        <h2><span class="num">D</span> Non-functional requirements</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Area</th><th>Target</th><th>Expectation</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Availability</strong></td><td>Four nines (99.99%) design intent</td><td>Don't implement HA multi-region — discuss how the design would achieve it in the README</td></tr>
+              <tr><td><strong>Scale</strong></td><td>~1,000,000 DAU; peak ~50,000 concurrent users</td><td>Discuss in README</td></tr>
+              <tr><td><strong>Performance</strong></td><td>Booking request p95 &lt; 500ms</td><td>Discuss in README</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="r5">
+        <h2><span class="num">E</span> Constraints &amp; guidance</h2>
+        <div class="grid-2">
+          <div class="card"><span class="tag">Stack</span><h4>React + TS frontend</h4><p>Node.js + TS backend <em>or</em> Golang backend.</p></div>
+          <div class="card"><span class="tag">Data store</span><h4>Transactional store</h4><p>Postgres is fine. In-memory stores allowed only if you still demonstrate correct locking / idempotency.</p></div>
+          <div class="card"><span class="tag">Payments</span><h4>Simulated only</h4><p>Do not integrate real payment providers — simulate payment success / failure.</p></div>
+          <div class="card"><span class="tag">Auth</span><h4>Not required</h4><p>No need for authentication or user management.</p></div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="r6">
+        <h2><span class="num">F</span> Consistency &amp; concurrency</h2>
+        <div class="callout warn">
+          <span class="label">Critical</span>
+          Demonstrate how you prevent double-booking under race conditions. Discuss in the README and add comments in the code.
+        </div>
+      </section>
+
+      <section class="doc-section" id="r7">
+        <h2><span class="num">G</span> Testing &amp; questions</h2>
+        <ul class="dotlist">
+          <li><strong>Testing:</strong> up to you.</li>
+          <li><strong>Questions:</strong> reach out to <a href="mailto:amars@techkraftinc.com" style="color:var(--accent)">amars@techkraftinc.com</a>.</li>
+        </ul>
+      </section>
+    </div>
+
+    <!-- ============================= QUESTIONS TAB ============================= -->
+    <div class="panel" data-panel="questions" id="panel-questions">
+      <div class="doc-section">
+        <h2 style="margin-bottom:6px"><span class="num">Q</span> Clarifying questions to send</h2>
+        <p>Ordered by how much the answer changes the implementation. Each includes a fallback assumption so work isn't blocked if no reply arrives.</p>
+      </div>
+
+      <section class="doc-section" id="q-critical">
+        <h2>Critical <span style="font-weight:400;font-size:13px;color:var(--muted);margin-left:4px">changes core design / schema</span></h2>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q1</span><h4>Inventory model: assigned seats or tier capacity pools?</h4></div>
+          <p>"Must not book the same ticket" sounds seat-level, but "1+ quantity per tier" sounds count-level. Does a VIP ticket mean a specific seat (e.g. seat #14) or one of N VIP spots?</p>
+          <div class="fallback"><b>Fallback:</b> tier capacity pools with atomic decrement, not individual numbered seats.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q2</span><h4>Holds vs. direct purchase?</h4></div>
+          <p>While checkout / payment is in flight, should the unit be temporarily reserved (e.g. 5–10 min TTL, auto-released on expiry / abandonment), or is availability only decremented on confirmed booking?</p>
+          <div class="fallback"><b>Fallback:</b> short-lived reservation with TTL + atomic confirm, released on payment failure / timeout.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q3</span><h4>Is payment synchronous or async?</h4></div>
+          <p>Should we simulate a webhook / PSP callback (booking stays <code>pending</code> until confirmed), or can payment be an in-request step that succeeds / fails immediately? Should we demo failure paths?</p>
+          <div class="fallback"><b>Fallback:</b> simulated sync charge with explicit success / failure injection for demos; pending → confirmed state machine.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q4</span><h4>Single order across multiple tiers, or one tier per transaction?</h4></div>
+          <p>Can one order contain, e.g., 2 VIP + 3 GA?</p>
+          <div class="fallback"><b>Fallback:</b> one order with multiple line items, committed in a single atomic transaction.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q5</span><h4>Idempotency expectations?</h4></div>
+          <p>Should the booking API accept a client idempotency key so retries / double-clicks don't double-charge?</p>
+          <div class="fallback"><b>Fallback:</b> yes — <code>Idempotency-Key</code> header, stored with result replay.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q6</span><h4>Per-order / per-user limits?</h4></div>
+          <p>Max quantity per tier or per order (anti-scalping)? Any "sold out" behavior to demo?</p>
+          <div class="fallback"><b>Fallback:</b> e.g. max 6 per tier per order, no user-level cap.</div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="q-scope">
+        <h2>Scope &amp; deliverables</h2>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q7</span><h4>Is a live deployed URL required, or repo + local run steps?</h4></div>
+          <p>Free-tier hosting only, or purely local Docker Compose?</p>
+          <div class="fallback"><b>Fallback:</b> local <code>docker compose up</code> + README run steps, optionally a free deploy.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q8</span><h4>Single concert / event, or list of events + dates / venues?</h4></div>
+          <p>Should the catalog support multiple events, or one hardcoded concert?</p>
+          <div class="fallback"><b>Fallback:</b> one seeded event, schema event-scoped.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q9</span><h4>How are "two users" distinguished without auth?</h4></div>
+          <p>Mock user selector / session token? Do you want a "my bookings" view?</p>
+          <div class="fallback"><b>Fallback:</b> simple mock user picker on the client; user id sent in a header.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q10</span><h4>Seed data volume?</h4></div>
+          <p>Any preferred ticket counts per tier to make contention visible?</p>
+          <div class="fallback"><b>Fallback:</b> e.g. 50 VIP / 100 Front Row / 500 GA.</div>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q11</span><h4>Scale / HA / performance section is README-only, or also code artifacts?</h4></div>
+          <p>"Just discuss" suggests docs, but do you want a runnable concurrency / load demo script — e.g. a parallel booking test proving exactly N successes?</p>
+          <div class="fallback"><b>Fallback:</b> README design discussion + a runnable parallel-booking script.</div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="q-nice">
+        <h2>Nice to clarify</h2>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q12</span><h4>Stack preferences inside the constraints?</h4></div>
+          <p>Any preference among Express / Fastify / NestJS, Prisma / Drizzle / raw SQL, Redis — or full choice left to us?</p>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q13</span><h4>Testing bar</h4></div>
+          <p>"Bonus, not required" — is a concurrency / race test suite plus unit tests enough to count as the bonus?</p>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q14</span><h4>Submission mechanics</h4></div>
+          <p>Public GitHub repo link? Invite a specific account for private? Any demo video wanted? Is emailing amars@techkraftinc.com the submission channel?</p>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q15</span><h4>Deadline</h4></div>
+          <p>"5 days from receipt" — what exact date / time (and whose timezone) is expected?</p>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q16</span><h4>UX expectations</h4></div>
+          <p>Responsive / mobile required? Accessibility bar? Any branding or currency-display specifics beyond USD?</p>
+        </div>
+
+        <div class="q-card">
+          <div class="qhead"><span class="qnum">Q17</span><h4>Global-user section</h4></div>
+          <p>Beyond currency (USD) and timezone display, do you care about anything else (locale, data residency, regional latency)?</p>
+        </div>
+      </section>
+    </div>
+
+  </div>
+
+  <footer class="footer">
+    Sources: <code>REQUIREMENTS.md</code> · <code>DESIGN.md</code> · <code>QUESTIONS.md</code> — this page is a print-friendly rendering of those documents.
+  </footer>
+</main>
+
+<script>
+(function () {
+  var body = document.body;
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab'));
+  var panels = Array.prototype.slice.call(document.querySelectorAll('.panel'));
+  var navGroups = Array.prototype.slice.call(document.querySelectorAll('.nav-group'));
+
+  function setTab(name) {
+    tabs.forEach(function (t) { t.classList.toggle('active', t.dataset.tab === name); });
+    panels.forEach(function (p) { p.classList.toggle('active', p.dataset.panel === name); });
+    navGroups.forEach(function (g) { g.classList.toggle('active', g.dataset.nav === name); });
+    syncActive(sectionsOf(name)[0]);
+    closeNav();
+  }
+
+  function sectionsOf(name) {
+    var panel = document.querySelector('.panel[data-panel="' + name + '"]');
+    return panel ? Array.prototype.slice.call(panel.querySelectorAll('[id]')) : [];
+  }
+
+  function activeTabName() {
+    var active = tabs.filter(function (t) { return t.classList.contains('active'); })[0];
+    return active ? active.dataset.tab : 'design';
+  }
+
+  function closeNav() { body.classList.remove('nav-open'); }
+
+  // Tab clicks
+  tabs.forEach(function (t) {
+    t.addEventListener('click', function () { setTab(t.dataset.tab); });
+  });
+
+  // Sidebar link clicks: switch tab if needed, then scroll to target
+  document.querySelectorAll('.sidebar a').forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      var href = a.getAttribute('href') || '';
+      if (href.charAt(0) !== '#') return; // let document links (schema.html, api.html, …) navigate normally
+      e.preventDefault();
+      var group = a.closest('.nav-group');
+      var targetTab = group ? group.dataset.nav : activeTabName();
+      if (!document.querySelector('.tab[data-tab="' + targetTab + '"]').classList.contains('active')) {
+        setTab(targetTab);
+      }
+      var el = document.querySelector(a.getAttribute('href'));
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        history.replaceState(null, '', a.getAttribute('href'));
+      }
+      closeNav();
+    });
+  });
+
+  function syncActive(el) {
+    var activeTab = activeTabName();
+    document.querySelectorAll('.sidebar .nav-group[data-nav="' + activeTab + '"] a').forEach(function (a) {
+      a.classList.toggle('active', el && a.getAttribute('href') === '#' + el.id);
+    });
+  }
+
+  // Scrollspy
+  var ticking = false;
+  window.addEventListener('scroll', function () {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(function () {
+      ticking = false;
+      var activeTab = activeTabName();
+      var panel = document.querySelector('.panel[data-panel="' + activeTab + '"]');
+      if (!panel) return;
+      var secs = Array.prototype.slice.call(panel.querySelectorAll('[id]'));
+      var current = null;
+      for (var i = 0; i < secs.length; i++) {
+        var r = secs[i].getBoundingClientRect();
+        if (r.top <= 130) current = secs[i];
+      }
+      if (!current && secs.length) current = secs[0];
+      syncActive(current);
+    });
+  }, { passive: true });
+
+  // Mobile nav
+  document.getElementById('menuBtn').addEventListener('click', function () {
+    body.classList.toggle('nav-open');
+  });
+  document.getElementById('overlay').addEventListener('click', closeNav);
+
+  // Initial state: respect hash if present
+  window.addEventListener('load', function () {
+    if (location.hash) {
+      var el = document.querySelector(location.hash);
+      if (el) {
+        var panel = el.closest('.panel');
+        if (panel) setTab(panel.dataset.panel);
+        setTimeout(function () { el.scrollIntoView({ block: 'start' }); }, 50);
+      }
+    }
+  });
+})();
+</script>
+</body>
+</html>

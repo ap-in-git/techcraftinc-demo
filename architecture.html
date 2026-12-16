@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Architecture Review — Ticket Booking System (v1 → v2)</title>
+<style>
+  :root{
+    --bg:#f5f6fa; --surface:#fff; --ink:#0f172a; --body:#334155; --muted:#64748b;
+    --line:#e2e8f0; --accent:#4f46e5; --accent-soft:#eef2ff; --accent-ink:#3730a3;
+    --green:#047857; --green-bg:#ecfdf5; --amber:#b45309; --amber-bg:#fffbeb;
+    --red:#b91c1c; --red-bg:#fef2f2; --sidebar:#0f172a; --radius:14px;
+    --shadow:0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.05);
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--body);font-family:var(--sans);font-size:15.5px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  code{font-family:var(--mono);font-size:.86em;background:#f1f5f9;border:1px solid #e2e8f0;padding:1px 6px;border-radius:6px;color:#334155;white-space:nowrap}
+
+  .sidebar{position:fixed;inset:0 auto 0 0;width:272px;background:var(--sidebar);color:#cbd5e1;padding:26px 18px 32px;overflow-y:auto;z-index:40;transition:transform .25s ease}
+  .brand{display:flex;align-items:center;gap:12px;padding:0 8px 22px;border-bottom:1px solid rgba(255,255,255,.09);margin-bottom:18px}
+  .brand-mark{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#22d3ee);display:grid;place-items:center;color:#fff;font-weight:800;font-size:11px;letter-spacing:.3px;flex:none}
+  .brand strong{display:block;color:#fff;font-size:14.5px}
+  .brand span{display:block;font-size:11.5px;color:#94a3b8;margin-top:1px}
+  .nav-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.14em;color:#64748b;padding:6px 10px 8px;font-weight:700}
+  .sidebar a{display:block;color:#94a3b8;text-decoration:none;font-size:13px;padding:6px 10px;border-radius:8px;border-left:2px solid transparent;transition:all .15s}
+  .sidebar a:hover{color:#e2e8f0;background:rgba(255,255,255,.05)}
+  .sidebar a.active{color:#fff;background:rgba(99,102,241,.18);border-left-color:#818cf8}
+  .sidebar .doclinks{margin-top:22px;padding-top:16px;border-top:1px solid rgba(255,255,255,.09)}
+  .sidebar .doclinks a{font-size:12.5px;color:#94a3b8}
+  .sidebar-foot{margin-top:22px;padding:14px 12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:12px;font-size:12px;color:#94a3b8;line-height:1.5}
+  .sidebar-foot strong{color:#e2e8f0;display:block;margin-bottom:2px;font-size:12px}
+
+  .main{margin-left:272px;min-height:100vh}
+  .topbar{display:none;position:sticky;top:0;z-index:30;background:rgba(15,23,42,.96);backdrop-filter:blur(8px);color:#fff;padding:12px 16px;align-items:center;gap:12px}
+  .topbar button{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:36px;height:36px;font-size:17px;cursor:pointer}
+  .topbar span{font-size:14px;font-weight:600}
+  .overlay{display:none;position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:35}
+
+  .hero{padding:46px 52px 26px;max-width:1240px}
+  .eyebrow{font-size:11.5px;text-transform:uppercase;letter-spacing:.16em;font-weight:700;color:var(--accent)}
+  .hero h1{font-size:clamp(28px,3.4vw,40px);letter-spacing:-.03em;line-height:1.12;color:var(--ink);margin:10px 0 12px;font-weight:800}
+  .hero p.lead{font-size:16.5px;color:var(--muted);max-width:760px;margin:0 0 20px}
+  .badges{display:flex;flex-wrap:wrap;gap:8px}
+  .badge{font-size:12px;font-weight:600;padding:5px 11px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:#475569}
+  .badge.accent{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent-ink)}
+  .badge.green{background:var(--green-bg);border-color:#a7f3d0;color:var(--green)}
+  .badge.red{background:var(--red-bg);border-color:#fecaca;color:var(--red)}
+
+  .panels{padding:8px 52px 90px;max-width:1240px}
+
+  .doc-section{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:28px 32px;margin:0 0 18px;box-shadow:var(--shadow);scroll-margin-top:22px}
+  .doc-section h2{font-size:20px;letter-spacing:-.02em;color:var(--ink);margin:0 0 12px;font-weight:750;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .doc-section h2 .num{font-size:12px;font-weight:700;color:var(--accent);background:var(--accent-soft);padding:3px 8px;border-radius:7px;flex:none}
+  .doc-section h3{font-size:15px;color:var(--ink);margin:22px 0 8px;font-weight:700}
+  .doc-section p{margin:0 0 12px}
+  .doc-section ul,.doc-section ol{margin:0 0 12px;padding-left:22px}
+  .doc-section li{margin:5px 0}
+  .doc-section li strong{color:var(--ink)}
+  .doc-section > :last-child{margin-bottom:0}
+
+  .callout{border-radius:12px;padding:16px 18px;margin:14px 0;border:1px solid;font-size:14.5px}
+  .callout .label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.12em;font-weight:800;margin-bottom:4px;opacity:.85}
+  .callout.rule{background:linear-gradient(135deg,#eef2ff,#f0f9ff);border-color:#c7d2fe;color:#312e81}
+  .callout.warn{background:var(--amber-bg);border-color:#fde68a;color:#78350f}
+  .callout.good{background:var(--green-bg);border-color:#a7f3d0;color:#065f46}
+  .callout.bad{background:var(--red-bg);border-color:#fecaca;color:#7f1d1d}
+  .callout.info{background:#f8fafc;border-color:var(--line);color:#334155}
+  .callout strong{color:inherit}
+
+  .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:12px 0 16px}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--surface)}
+  th{background:#f8fafc;text-align:left;font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);padding:10px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:10px 14px;border-bottom:1px solid #f1f5f9;vertical-align:top;line-height:1.5}
+  tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:#fafbff}
+  td strong{color:var(--ink)}
+  .col-id{width:44px;white-space:nowrap}
+
+  .pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap}
+  .pill.crit{background:var(--red-bg);color:var(--red);border:1px solid #fecaca}
+  .pill.high{background:var(--amber-bg);color:var(--amber);border:1px solid #fde68a}
+  .pill.med{background:#f1f5f9;color:#475569;border:1px solid #e2e8f0}
+  .pill.fix{background:var(--green-bg);color:var(--green);border:1px solid #a7f3d0}
+  .pill.issue{background:var(--red-bg);color:var(--red);border:1px solid #fecaca}
+  .idbubble{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;font-size:11px;font-weight:800;color:#fff;flex:none}
+  .idbubble.red{background:#dc2626}
+  .idbubble.green{background:#059669}
+  .idbubble.indigo{background:#4f46e5}
+
+  .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+  .grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+  .card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:#fcfcfe}
+  .card h4{margin:0 0 6px;font-size:14px;color:var(--ink)}
+  .card p{margin:0;font-size:13.5px;color:var(--body)}
+  .card .tag{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:5px}
+
+  .steps{counter-reset:step;list-style:none;padding:0;margin:12px 0;display:flex;flex-direction:column;gap:8px}
+  .steps > li{position:relative;padding:12px 14px 12px 52px;border:1px solid var(--line);border-radius:12px;background:#fcfcfe;counter-increment:step;margin:0}
+  .steps > li::before{content:counter(step);position:absolute;left:14px;top:12px;width:26px;height:26px;border-radius:8px;background:var(--accent-soft);color:var(--accent-ink);font-size:12.5px;font-weight:800;display:grid;place-items:center}
+  .steps > li strong:first-child{color:var(--ink)}
+
+  /* Diagram figure */
+  .diagram-card{padding:0;overflow:hidden}
+  .diagram-head{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:20px 26px 12px}
+  .diagram-head .dt{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .diagram-head h3{margin:0;font-size:16.5px;color:var(--ink)}
+  .diagram-head p{margin:2px 0 0;font-size:13px;color:var(--muted);flex-basis:100%}
+  .diagram-body{padding:6px 18px 18px;overflow-x:auto}
+  .diagram-body svg{display:block;width:100%;height:auto;min-width:860px;border-radius:12px;background:#ffffff;border:1px solid var(--line)}
+  .legend{display:flex;flex-wrap:wrap;gap:14px 22px;padding:0 26px 20px;font-size:12.5px;color:var(--muted)}
+  .legend .li{display:flex;align-items:center;gap:7px}
+  .legend .swatch{width:26px;height:0;border-top:2px solid #64748b}
+  .legend .swatch.dashed{border-top-style:dashed;border-color:#d97706}
+  .legend .swatch.red{border-color:#dc2626}
+  .legend .bub{display:inline-grid;place-items:center;width:19px;height:19px;border-radius:50%;color:#fff;font-size:10px;font-weight:800}
+  .legend .bub.r{background:#dc2626}
+  .legend .bub.g{background:#059669}
+
+  .flow{margin:14px 0 0}
+  .flow h4{font-size:13px;text-transform:uppercase;letter-spacing:.09em;color:var(--muted);margin:0 0 8px}
+  .kv{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:13.5px}
+  .kv dt{color:var(--ink);font-weight:700}
+  .kv dd{margin:0}
+
+  .issue-list{display:flex;flex-direction:column;gap:8px;margin:12px 0}
+  .issue{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#fcfcfe}
+  .issue .txt{font-size:13.5px}
+  .issue .txt b{color:var(--ink);display:block;margin-bottom:1px}
+  .issue .txt span{color:var(--muted);font-size:12.5px}
+
+  .footer{max-width:1240px;padding:0 52px 46px;color:var(--muted);font-size:12.5px}
+  .footer a{color:var(--accent);text-decoration:none}
+
+  @media (max-width: 960px){
+    .sidebar{transform:translateX(-100%);width:280px}
+    body.nav-open .sidebar{transform:none;box-shadow:0 0 60px rgba(0,0,0,.4)}
+    body.nav-open .overlay{display:block}
+    .main{margin-left:0}
+    .topbar{display:flex}
+    .hero{padding:26px 20px 20px}
+    .panels{padding:16px 20px 70px}
+    .doc-section{padding:20px 18px}
+    .footer{padding:0 20px 40px}
+    .grid-2,.grid-3{grid-template-columns:1fr}
+  }
+  @media print{
+    .sidebar,.topbar,.overlay{display:none!important}
+    .main{margin:0}
+    .panels{padding:0}
+    .doc-section{box-shadow:none;break-inside:avoid}
+    .diagram-body svg{min-width:0}
+  }
+</style>
+</head>
+<body>
+
+<div class="overlay" id="overlay"></div>
+
+<aside class="sidebar" id="sidebar">
+  <div class="brand">
+    <div class="brand-mark">ARCH</div>
+    <div><strong>Architecture Review</strong><span>Ticket Booking · v1 → v2</span></div>
+  </div>
+  <div class="nav-label">Architecture</div>
+  <a href="#a1" class="active">How a senior architect starts</a>
+  <a href="#a2">v1 — Baseline architecture</a>
+  <a href="#a3">Red team — 10 issues found</a>
+  <a href="#a4">v2 — Hardened architecture</a>
+  <a href="#a5">Fix map — issue → v2 response</a>
+  <a href="#a6">Design intent vs. what we build</a>
+  <div class="doclinks">
+    <div class="nav-label">Documents</div>
+    <a href="index.html">Design &amp; Requirements</a>
+    <a href="schema.html">Database Schema</a>
+    <a href="api.html">API Reference</a>
+    <a href="stress-report.html">Stress Test Report</a>
+    <a href="DESIGN.md">DESIGN.md</a>
+    <a href="REQUIREMENTS.md">REQUIREMENTS.md</a>
+    <a href="QUESTIONS.md">QUESTIONS.md</a>
+  </div>
+  <div class="sidebar-foot">
+    <strong>v1 = simplest thing that looks right.</strong>
+    v2 = what survives 50k concurrent users, p95 &lt; 500ms and four nines.
+  </div>
+</aside>
+
+<div class="topbar">
+  <button id="menuBtn" aria-label="Open navigation">☰</button>
+  <span>Architecture Review · v1 → v2</span>
+</div>
+
+<main class="main">
+  <header class="hero">
+    <div class="eyebrow">Senior Architect · Design Iteration</div>
+    <h1>Ticket Booking — Architecture Review</h1>
+    <p class="lead">Start simple, prove the invariant, then red-team the design against the real targets. Two diagrams: a <strong>v1 baseline</strong> that ships in an afternoon and works for one user, then a <strong>v2 hardened architecture</strong> that survives a global on-sale — with every change traced back to the issue it fixes.</p>
+    <div class="badges">
+      <span class="badge red">v1: 10 issues</span>
+      <span class="badge green">v2: hardened</span>
+      <span class="badge accent">Postgres multi-AZ</span>
+      <span class="badge">50k concurrent · p95 &lt; 500ms</span>
+      <span class="badge green">99.99% design intent</span>
+      <span class="badge">Global users · USD</span>
+    </div>
+  </header>
+
+  <div class="panels">
+
+    <!-- 01 -->
+    <section class="doc-section" id="a1">
+      <h2><span class="num">01</span> How a senior architect starts</h2>
+      <p>The assignment is open-ended, so the first job is not drawing boxes — it is deciding what the boxes must guarantee.</p>
+      <ol class="steps">
+        <li><strong>Pin the invariants and the budgets.</strong> No oversell, no double-book, idempotent retries, all-or-nothing multi-tier orders. Targets: 1M DAU, ~50k concurrent at peak, p95 &lt; 500ms, 99.99%, global users. Anything not measured or guaranteed is decoration.</li>
+        <li><strong>Draw the simplest architecture that satisfies the functional story (v1).</strong> One client, one API, one transactional database, one cache. It should be easy to explain in 60 seconds and easy to test.</li>
+        <li><strong>Red-team it against the targets and failure modes.</strong> Ask: where do writes serialize? Which component is a single point of failure? What happens on a timeout, a retry, a crashed worker, a cache miss at the worst moment, a user in Sydney? Mark those spots on the diagram.</li>
+        <li><strong>Iterate to v2 — fix structure, not symptoms.</strong> Introduce admission control, shard hot inventory, move payment out of the transaction, add leases, outbox/reconciliation, edge caching, bounded pools. Every fix maps to a numbered issue.</li>
+        <li><strong>Separate design intent from build scope.</strong> The take-home implements the <em>correctness core</em> (transaction, idempotency, holds, reaper, race tests); HA, admission control and global edge stay documented in the README with the latency and capacity math.</li>
+      </ol>
+      <div class="callout rule">
+        <span class="label">Working principle</span>
+        <strong>v1 is a hypothesis. v2 is what remains after the targets have attacked it.</strong>
+        Neither diagram is "the answer" — the numbered trace between them is the engineering judgment being evaluated.
+      </div>
+    </section>
+
+    <!-- 02 V1 -->
+    <section class="doc-section diagram-card" id="a2">
+      <div class="diagram-head">
+        <div class="dt">
+          <span class="idbubble red">v1</span>
+          <h3>Baseline architecture — works for one user</h3>
+        </div>
+        <p>The obvious first design: stateless Node APIs, one Postgres write master with a read replica, a Redis display cache, a payment simulator called inline, and one reaper worker. Arrows flow top to bottom; red badges mark where it breaks under the assignment's targets.</p>
+      </div>
+      <div class="diagram-body">
+        <svg viewBox="0 0 1180 600" role="img" aria-label="Version 1 baseline architecture diagram" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="v1arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+            </marker>
+            <marker id="v1red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#dc2626"/>
+            </marker>
+            <marker id="v1dash" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#4f46e5"/>
+            </marker>
+            <style>
+              .bx{fill:#ffffff;stroke:#cbd5e1;stroke-width:1.5}
+              .bx-api{fill:#eef2ff;stroke:#a5b4fc;stroke-width:1.5}
+              .bx-pod{fill:#ffffff;stroke:#c7d2fe;stroke-width:1.3}
+              .bx-bad{fill:#fff5f5;stroke:#fca5a5;stroke-width:1.5}
+              .bx-dash{fill:#ffffff;stroke:#cbd5e1;stroke-width:1.5;stroke-dasharray:6 5}
+              .t{font:600 12.5px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#0f172a}
+              .tb{font:700 12.5px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#0f172a}
+              .s{font:400 11px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#64748b}
+              .sr{font:600 11px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#b91c1c}
+              .lane{stroke:#64748b;stroke-width:1.4;fill:none}
+              .lane-red{stroke:#dc2626;stroke-width:1.5;fill:none;stroke-dasharray:5 4}
+              .lane-ind{stroke:#4f46e5;stroke-width:1.4;fill:none;stroke-dasharray:5 4}
+              .bdg{fill:#dc2626}
+              .bt{font:800 11px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#ffffff;text-anchor:middle}
+              .lbl{font:600 10.5px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#475569}
+            </style>
+          </defs>
+
+          <!-- Row 1: edge + api -->
+          <rect class="bx" x="20" y="60" width="190" height="64" rx="12"/>
+          <text class="t" x="115" y="88" text-anchor="middle">Global users</text>
+          <text class="s" x="115" y="106" text-anchor="middle">~50k concurrent · any region</text>
+
+          <rect class="bx" x="255" y="60" width="150" height="64" rx="12"/>
+          <text class="t" x="330" y="88" text-anchor="middle">Static CDN</text>
+          <text class="s" x="330" y="106" text-anchor="middle">assets only</text>
+
+          <rect class="bx" x="450" y="60" width="150" height="64" rx="12"/>
+          <text class="t" x="525" y="88" text-anchor="middle">Load balancer</text>
+          <text class="s" x="525" y="106" text-anchor="middle">no rate limit</text>
+
+          <rect class="bx-api" x="680" y="26" width="330" height="124" rx="14"/>
+          <text class="t" x="845" y="46" text-anchor="middle" style="fill:#3730a3">API pods × N — Node/TS (stateless)</text>
+          <rect class="bx-pod" x="696" y="58" width="92" height="76" rx="10"/>
+          <text class="t" x="742" y="84" text-anchor="middle" style="font-size:12px">API pod</text>
+          <text class="s" x="742" y="100" text-anchor="middle">catalog +</text>
+          <text class="s" x="742" y="114" text-anchor="middle">booking</text>
+          <rect class="bx-pod" x="800" y="58" width="92" height="76" rx="10"/>
+          <text class="t" x="846" y="84" text-anchor="middle" style="font-size:12px">API pod</text>
+          <text class="s" x="846" y="100" text-anchor="middle">catalog +</text>
+          <text class="s" x="846" y="114" text-anchor="middle">booking</text>
+          <rect class="bx-pod" x="904" y="58" width="92" height="76" rx="10"/>
+          <text class="t" x="950" y="84" text-anchor="middle" style="font-size:12px">API pod</text>
+          <text class="s" x="950" y="100" text-anchor="middle">catalog +</text>
+          <text class="s" x="950" y="114" text-anchor="middle">booking</text>
+
+          <!-- Row 2: dependencies -->
+          <rect class="bx-bad" x="700" y="220" width="200" height="66" rx="12" stroke-dasharray="5 4"/>
+          <text class="t" x="800" y="246" text-anchor="middle" style="fill:#991b1b">Payment simulator</text>
+          <text class="sr" x="800" y="264" text-anchor="middle">charged inside DB tx</text>
+
+          <rect class="bx" x="950" y="220" width="200" height="66" rx="12"/>
+          <text class="t" x="1050" y="246" text-anchor="middle">Hold reaper (1 worker)</text>
+          <text class="s" x="1050" y="264" text-anchor="middle">full-table scans · no lease</text>
+
+          <rect class="bx" x="40" y="340" width="190" height="70" rx="12"/>
+          <text class="t" x="135" y="368" text-anchor="middle">Redis (single node)</text>
+          <text class="s" x="135" y="386" text-anchor="middle">availability display cache</text>
+
+          <!-- Row 3: data -->
+          <rect class="bx" x="250" y="420" width="330" height="140" rx="14"/>
+          <text class="tb" x="415" y="448" text-anchor="middle">PostgreSQL primary — single writer</text>
+          <text class="s" x="270" y="478">tiers.remaining — 3 hot rows, all writes serialize</text>
+          <text class="s" x="270" y="500">orders · order_items · idempotency_keys</text>
+          <text class="s" x="270" y="522">no partitioning · no TTL cleanup · no PITR runbook</text>
+          <text class="s" x="270" y="544">check constraint remaining ≥ 0 (the one good part)</text>
+
+          <rect class="bx" x="620" y="420" width="220" height="100" rx="12"/>
+          <text class="t" x="730" y="448" text-anchor="middle">Read replica</text>
+          <text class="s" x="730" y="468" text-anchor="middle">catalog + availability reads</text>
+          <text class="s" x="730" y="488" text-anchor="middle">async lag → stale counts</text>
+
+          <rect class="bx-dash" x="880" y="420" width="270" height="100" rx="12"/>
+          <text class="t" x="1015" y="448" text-anchor="middle">Multi-AZ · backups · DR</text>
+          <text class="sr" x="1015" y="470" text-anchor="middle">not designed</text>
+          <text class="s" x="1015" y="490" text-anchor="middle">single primary = single point of failure</text>
+
+          <rect class="bx-dash" x="40" y="440" width="180" height="120" rx="12"/>
+          <text class="t" x="54" y="466" style="fill:#b45309">Not designed:</text>
+          <text class="s" x="54" y="488">observability / SLOs</text>
+          <text class="s" x="54" y="506">circuit breakers</text>
+          <text class="s" x="54" y="524">outbox + reconciliation</text>
+          <text class="s" x="54" y="542">graceful degradation</text>
+
+          <!-- Arrows -->
+          <path class="lane" d="M 210 92 H 255" marker-end="url(#v1arrow)"/>
+          <path class="lane" d="M 405 92 H 450" marker-end="url(#v1arrow)"/>
+          <path class="lane" d="M 600 92 H 680" marker-end="url(#v1arrow)"/>
+
+          <path class="lane-red" d="M 800 150 V 220" marker-end="url(#v1red)"/>
+
+          <path class="lane" d="M 680 150 H 135 V 340" marker-end="url(#v1arrow)"/>
+          <text class="lbl" x="408" y="143" text-anchor="middle">cache reads / invalidated on every write</text>
+
+          <path class="lane" d="M 760 150 V 185 H 390 V 420" marker-end="url(#v1arrow)"/>
+          <text class="lbl" x="398" y="292">booking tx</text>
+          <text class="lbl" x="398" y="308">atomic decrement + order</text>
+          <text class="lbl" x="398" y="324">+ idempotency insert</text>
+
+          <path class="lane" d="M 930 150 V 205 H 650 V 420" marker-end="url(#v1arrow)"/>
+          <text class="lbl" x="658" y="318">catalog reads</text>
+
+          <path class="lane" d="M 1050 286 V 330 H 460 V 420" marker-end="url(#v1arrow)"/>
+          <text class="lbl" x="800" y="322" text-anchor="middle">releases expired holds</text>
+
+          <!-- Issue badges -->
+          <g><circle class="bdg" cx="206" cy="60" r="11"/><text class="bt" x="206" y="64">7</text></g>
+          <g><circle class="bdg" cx="600" cy="56" r="11"/><text class="bt" x="600" y="60">6</text></g>
+          <g><circle class="bdg" cx="896" cy="220" r="11"/><text class="bt" x="896" y="224">3</text></g>
+          <g><circle class="bdg" cx="1146" cy="220" r="11"/><text class="bt" x="1146" y="224">8</text></g>
+          <g><circle class="bdg" cx="226" cy="340" r="11"/><text class="bt" x="226" y="344">5</text></g>
+          <g><circle class="bdg" cx="574" cy="440" r="11"/><text class="bt" x="574" y="444">2</text></g>
+          <g><circle class="bdg" cx="574" cy="496" r="11"/><text class="bt" x="574" y="500">9</text></g>
+          <g><circle class="bdg" cx="840" cy="420" r="11"/><text class="bt" x="840" y="424">4</text></g>
+          <g><circle class="bdg" cx="1146" cy="420" r="11"/><text class="bt" x="1146" y="424">1</text></g>
+          <g><circle class="bdg" cx="216" cy="440" r="11"/><text class="bt" x="216" y="444">10</text></g>
+        </svg>
+      </div>
+      <div class="legend">
+        <span class="li"><span class="swatch"></span> request / read path</span>
+        <span class="li"><span class="swatch red"></span> payment inside the DB transaction</span>
+        <span class="li"><span class="bub r">1</span> issue id → see Red Team</span>
+      </div>
+      <div style="padding:0 26px 24px">
+        <div class="flow">
+          <h4>What the v1 flow does</h4>
+          <dl class="kv">
+            <dt>Booking</dt><dd>API pod opens a transaction → decrements the tier row → inserts order + items → calls the payment simulator <em>while holding the row lock</em> → commits → responds.</dd>
+            <dt>Reads</dt><dd>API pod checks Redis; on a miss reads the replica and fills the cache; every write invalidates the key.</dd>
+            <dt>Expiry</dt><dd>A single worker scans holds, releasing expired ones.</dd>
+          </dl>
+        </div>
+        <div class="callout bad" style="margin-top:16px">
+          <span class="label">Verdict</span>
+          Correct on a single-user laptop and a good <strong>day-1 proof</strong> of the booking invariant — but it is a single-writer system with a hot row, an inline payment, no admissions control and no failure design. It cannot honestly claim p95 &lt; 500ms at 50k concurrent or 99.99%.
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 issues -->
+    <section class="doc-section" id="a3">
+      <h2><span class="num">02</span> Red team — 10 issues found in v1</h2>
+      <p>Each issue is tied to the target it breaks. The numbering matches the red badges on the v1 diagram and the green badges on v2.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th class="col-id">#</th><th>Issue</th><th>Why it breaks</th><th>Target hit</th><th>Severity</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="idbubble red">1</span></td>
+              <td><strong>Single write master, no HA / failover / DR</strong></td>
+              <td>One Postgres primary with no synchronous standby, automated failover, PITR runbook or cross-region recovery. Any host or AZ failure is full downtime.</td>
+              <td>99.99%</td><td><span class="pill crit">Critical</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">2</span></td>
+              <td><strong>Hot-tier row contention</strong></td>
+              <td>Every booking for a tier serializes on one row lock. 50k concurrent users on a global on-sale → long lock queues, timeouts, p95 far above 500ms.</td>
+              <td>p95 &lt; 500ms · scale</td><td><span class="pill crit">Critical</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">3</span></td>
+              <td><strong>Payment charged inside the DB transaction</strong></td>
+              <td>Row locks are held for the payment round trip; payment latency or an outage becomes a database outage; a crash after charge but before commit leaves an orphan charge with no compensation.</td>
+              <td>p95 · 99.99% · money</td><td><span class="pill crit">Critical</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">4</span></td>
+              <td><strong>Stale reads via replica + cache stampede</strong></td>
+              <td>Replica lag shows availability that is already gone (user gets 409 after seeing "available"); a cache miss at on-sale time sends a herd of identical queries straight to the replica/primary.</td>
+              <td>UX · p95</td><td><span class="pill high">High</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">5</span></td>
+              <td><strong>Cache invalidated on every write, no coalescing</strong></td>
+              <td>Write-through invalidation on a hot key causes constant misses; no singleflight, no jitter, no stale-while-revalidate → each booking makes the read path worse.</td>
+              <td>p95</td><td><span class="pill high">High</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">6</span></td>
+              <td><strong>No admission control, rate limiting or fairness</strong></td>
+              <td>All 50k concurrent users and their retries hit the API and DB at once. No waiting room, no per-user token bucket, no bot mitigation — legitimate users lose to whoever retries hardest.</td>
+              <td>Availability · UX · scale</td><td><span class="pill crit">Critical</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">7</span></td>
+              <td><strong>Global users write cross-region to one primary</strong></td>
+              <td>Users in every timezone make multi-RTT writes to a single home region; latency varies by geography and the p95 budget is consumed by network distance, not work.</td>
+              <td>p95 · global UX</td><td><span class="pill high">High</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">8</span></td>
+              <td><strong>Expiry reaper is a single point with no lease</strong></td>
+              <td>One worker, full-table scan, no status/expiry index or lease: crash or pause → expired holds never release (inventory leaks); two instances → double release; app-clock skew → premature expiry.</td>
+              <td>Correctness · 99.99%</td><td><span class="pill high">High</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">9</span></td>
+              <td><strong>Idempotency not race-safe; unbounded tables; no pooling / partitioning</strong></td>
+              <td>Check-then-insert is itself a race (two concurrent retries both pass); keys are never pruned; every pod opens its own DB pool; orders grow unbounded in one table.</td>
+              <td>Correctness · scale</td><td><span class="pill high">High</span></td>
+            </tr>
+            <tr>
+              <td><span class="idbubble red">10</span></td>
+              <td><strong>No operational / failure design</strong></td>
+              <td>No circuit breakers or timeouts around payment, no outbox or reconciliation for "charged but not confirmed", no SLO metrics/traces, no graceful degradation path.</td>
+              <td>99.99% · p95 · money</td><td><span class="pill crit">Critical</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warn">
+        <span class="label">Pattern behind the issues</span>
+        v1 keeps <strong>consistency, money and availability on one synchronous path</strong>. v2 splits them: hot reads leave the database, hot writes are paced and sharded, payment becomes an idempotent out-of-transaction step with compensation, and operations get explicit failure modes.
+      </div>
+    </section>
+
+    <!-- 04 V2 -->
+    <section class="doc-section diagram-card" id="a4">
+      <div class="diagram-head">
+        <div class="dt">
+          <span class="idbubble green">v2</span>
+          <h3>Hardened architecture — paced, sharded, decoupled, recoverable</h3>
+        </div>
+        <p>Same product, same database, but the write path is bounded by an admission layer, inventory is sharded into sub-buckets, payment is outside the transaction and idempotent, expiry is lease-based and lazy, reads are served from the edge with stale-while-revalidate, and the data tier is multi-AZ with a tested recovery story. Green badges map to the 10 fixes.</p>
+      </div>
+      <div class="diagram-body">
+        <svg viewBox="0 0 1180 780" role="img" aria-label="Version 2 hardened architecture diagram" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="v2arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+            </marker>
+            <marker id="v2ind" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#4f46e5"/>
+            </marker>
+            <marker id="v2amb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#d97706"/>
+            </marker>
+            <style>
+              .band{fill:#f8fafc;stroke:#cbd5e1;stroke-width:1.3;stroke-dasharray:7 6}
+              .band-b{fill:#f5f7ff;stroke:#c7d2fe;stroke-width:1.3;stroke-dasharray:7 6}
+              .bx{fill:#ffffff;stroke:#cbd5e1;stroke-width:1.5}
+              .bx-amb{fill:#fffbeb;stroke:#f59e0b;stroke-width:1.5;stroke-dasharray:5 4}
+              .bx-note{fill:#ffffff;stroke:#e2e8f0;stroke-width:1.2}
+              .bndlbl{font:800 10.5px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#64748b;letter-spacing:1.2px}
+              .t{font:600 12.5px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#0f172a}
+              .tb{font:700 13px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#0f172a}
+              .s{font:400 11px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#64748b}
+              .lbl{font:600 10px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#475569}
+              .lane{stroke:#64748b;stroke-width:1.4;fill:none}
+              .lane-ind{stroke:#4f46e5;stroke-width:1.5;fill:none}
+              .lane-amb{stroke:#d97706;stroke-width:1.5;fill:none;stroke-dasharray:5 4}
+              .bdg{fill:#059669}
+              .bt{font:800 11px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#ffffff;text-anchor:middle}
+            </style>
+          </defs>
+
+          <!-- ===== Band A: global edge ===== -->
+          <rect class="band" x="16" y="14" width="1148" height="146" rx="16"/>
+          <text class="bndlbl" x="36" y="38">GLOBAL EDGE · ANYCAST</text>
+
+          <rect class="bx" x="36" y="60" width="170" height="76" rx="12"/>
+          <text class="t" x="121" y="86" text-anchor="middle">Users (global)</text>
+          <text class="s" x="121" y="104" text-anchor="middle">50k concurrent</text>
+          <text class="s" x="121" y="120" text-anchor="middle">idempotency key · backoff</text>
+
+          <rect class="bx" x="234" y="56" width="250" height="84" rx="12"/>
+          <text class="t" x="359" y="80" text-anchor="middle">CDN + WAF + edge cache</text>
+          <text class="s" x="359" y="98" text-anchor="middle">catalog/availability read cache</text>
+          <text class="s" x="359" y="114" text-anchor="middle">SWR 1–5s · rate limit · bot mitigation</text>
+
+          <rect class="bx" x="512" y="56" width="240" height="84" rx="12"/>
+          <text class="t" x="632" y="80" text-anchor="middle">Admission control</text>
+          <text class="s" x="632" y="98" text-anchor="middle">virtual waiting room</text>
+          <text class="s" x="632" y="114" text-anchor="middle">paced tokens → bounded writes</text>
+          <text class="s" x="632" y="130" text-anchor="middle" style="font-size:10px">fair FIFO · retry-after</text>
+
+          <rect class="bx" x="780" y="56" width="240" height="84" rx="12"/>
+          <text class="t" x="900" y="80" text-anchor="middle">API gateway / LB</text>
+          <text class="s" x="900" y="98" text-anchor="middle">TLS · request ID · trace</text>
+          <text class="s" x="900" y="114" text-anchor="middle">per-user token bucket</text>
+          <text class="s" x="900" y="130" text-anchor="middle" style="font-size:10px">routes catalog vs booking</text>
+
+          <path class="lane" d="M 206 98 H 234" marker-end="url(#v2arrow)"/>
+          <path class="lane" d="M 484 98 H 512" marker-end="url(#v2arrow)"/>
+          <path class="lane" d="M 752 98 H 780" marker-end="url(#v2arrow)"/>
+
+          <!-- ===== Band B: region services ===== -->
+          <rect class="band-b" x="16" y="176" width="1148" height="164" rx="16"/>
+          <text class="bndlbl" x="36" y="196" style="fill:#4f46e5">REGION · MULTI-AZ · STATELESS SERVICES</text>
+
+          <rect class="bx" x="36" y="212" width="220" height="104" rx="12"/>
+          <text class="t" x="146" y="236" text-anchor="middle">Catalog API pods × N</text>
+          <text class="s" x="146" y="254" text-anchor="middle">read-only path</text>
+          <text class="s" x="146" y="270" text-anchor="middle">coalesce cache misses</text>
+          <text class="s" x="146" y="286" text-anchor="middle">approximate availability</text>
+          <text class="s" x="146" y="302" text-anchor="middle">no writes to primary</text>
+
+          <rect class="bx" x="288" y="212" width="200" height="104" rx="12"/>
+          <text class="t" x="388" y="236" text-anchor="middle">Redis cluster (multi-AZ)</text>
+          <text class="s" x="388" y="254" text-anchor="middle">display reads only</text>
+          <text class="s" x="388" y="270" text-anchor="middle">never source of truth</text>
+          <text class="s" x="388" y="286" text-anchor="middle">singleflight + jittered TTL</text>
+          <text class="s" x="388" y="302" text-anchor="middle">serve-stale-while-revalidate</text>
+
+          <rect class="bx" x="520" y="212" width="280" height="104" rx="12"/>
+          <text class="t" x="660" y="236" text-anchor="middle">Booking API pods × N</text>
+          <text class="s" x="660" y="254" text-anchor="middle">idempotency: unique(user, key)</text>
+          <text class="s" x="660" y="270" text-anchor="middle">reserve → pay route → confirm</text>
+          <text class="s" x="660" y="286" text-anchor="middle">compensation on expiry</text>
+          <text class="s" x="660" y="302" text-anchor="middle">stateless · HPA · graceful drain</text>
+
+          <rect class="bx-amb" x="832" y="212" width="200" height="104" rx="12"/>
+          <text class="t" x="932" y="236" text-anchor="middle">Payment simulator</text>
+          <text class="s" x="932" y="254" text-anchor="middle">charged outside DB tx</text>
+          <text class="s" x="932" y="270" text-anchor="middle">idempotent by order id</text>
+          <text class="s" x="932" y="286" text-anchor="middle">timeout + circuit breaker</text>
+          <text class="s" x="932" y="302" text-anchor="middle">refund / void on expiry</text>
+
+          <path class="lane" d="M 256 258 H 288" marker-end="url(#v2arrow)"/>
+          <path class="lane-amb" d="M 800 258 H 832" marker-end="url(#v2amb)"/>
+
+          <!-- Gateway trunk down into catalog + booking -->
+          <path class="lane" d="M 900 140 V 168 H 146 V 212" marker-end="url(#v2arrow)"/>
+          <path class="lane" d="M 660 168 V 212" marker-end="url(#v2arrow)"/>
+          <text class="lbl" x="800" y="163" text-anchor="middle">admitted requests</text>
+
+          <!-- ===== Band C: async workers + pooling ===== -->
+          <rect class="band" x="16" y="356" width="1148" height="156" rx="16"/>
+          <text class="bndlbl" x="36" y="374">ASYNC WORKERS &amp; POOLING</text>
+
+          <rect class="bx" x="36" y="380" width="230" height="104" rx="12"/>
+          <text class="t" x="151" y="404" text-anchor="middle">Outbox / event bus</text>
+          <text class="s" x="151" y="422" text-anchor="middle">payment events</text>
+          <text class="s" x="151" y="438" text-anchor="middle">expiry triggers</text>
+          <text class="s" x="151" y="454" text-anchor="middle">reconciliation jobs</text>
+          <text class="s" x="151" y="470" text-anchor="middle">at-least-once + dedupe</text>
+
+          <rect class="bx" x="294" y="380" width="240" height="104" rx="12"/>
+          <text class="t" x="414" y="404" text-anchor="middle">Hold reaper (leased)</text>
+          <text class="s" x="414" y="422" text-anchor="middle">index (status, expires_at)</text>
+          <text class="s" x="414" y="438" text-anchor="middle">batched · SKIP LOCKED</text>
+          <text class="s" x="414" y="454" text-anchor="middle">conditional HELD → EXPIRED</text>
+          <text class="s" x="414" y="470" text-anchor="middle">DB clock · lazy expiry too</text>
+
+          <rect class="bx" x="562" y="380" width="240" height="104" rx="12"/>
+          <text class="t" x="682" y="404" text-anchor="middle">Reconciler</text>
+          <text class="s" x="682" y="422" text-anchor="middle">counter invariant check</text>
+          <text class="s" x="682" y="438" text-anchor="middle">payment vs order drift</text>
+          <text class="s" x="682" y="454" text-anchor="middle">alert + auto-repair</text>
+          <text class="s" x="682" y="470" text-anchor="middle">replay-safe</text>
+
+          <rect class="bx" x="880" y="394" width="264" height="84" rx="12"/>
+          <text class="t" x="1012" y="420" text-anchor="middle">PgBouncer</text>
+          <text class="s" x="1012" y="438" text-anchor="middle">bounded DB connections</text>
+          <text class="s" x="1012" y="454" text-anchor="middle">transaction pooling</text>
+          <text class="s" x="1012" y="470" text-anchor="middle">protects Postgres</text>
+
+          <!-- booking → outbox -->
+          <path class="lane" d="M 560 316 V 350 H 250 V 380" marker-end="url(#v2arrow)"/>
+          <text class="lbl" x="404" y="345" text-anchor="middle">outbox</text>
+          <!-- booking → pgbouncer -->
+          <path class="lane-ind" d="M 700 316 V 350 H 1012 V 394" marker-end="url(#v2ind)"/>
+          <text class="lbl" x="860" y="345" text-anchor="middle">pooled writes</text>
+
+          <!-- ===== Band D: data ===== -->
+          <rect class="band" x="16" y="528" width="1148" height="228" rx="16"/>
+          <text class="bndlbl" x="36" y="552">DATA · DURABLE · HIGH AVAILABILITY</text>
+
+          <rect class="bx" x="140" y="566" width="440" height="172" rx="14"/>
+          <text class="tb" x="360" y="594" text-anchor="middle">PostgreSQL primary — multi-AZ · sync standby · auto-failover</text>
+          <text class="s" x="160" y="622">• inventory_buckets: N sub-buckets/tier → no hot row</text>
+          <text class="s" x="160" y="642">• holds · orders · order_items · payments · outbox</text>
+          <text class="s" x="160" y="662">• idempotency_keys: unique(user, key) · TTL cleanup</text>
+          <text class="s" x="160" y="682">• orders partitioned by event/time · buckets remaining ≥ 0 checks</text>
+          <text class="s" x="160" y="702">• conditional state changes · DB clock (now())</text>
+
+          <rect class="bx" x="612" y="566" width="248" height="110" rx="12"/>
+          <text class="t" x="736" y="590" text-anchor="middle">Read replicas × N</text>
+          <text class="s" x="736" y="608" text-anchor="middle">catalog + availability</text>
+          <text class="s" x="736" y="624" text-anchor="middle">regional for global reads</text>
+          <text class="s" x="736" y="640" text-anchor="middle">async → briefly stale</text>
+          <text class="s" x="736" y="656" text-anchor="middle">never blocks writes</text>
+
+          <rect class="bx" x="890" y="566" width="254" height="110" rx="12"/>
+          <text class="t" x="1017" y="590" text-anchor="middle">Backups · PITR · DR</text>
+          <text class="s" x="1017" y="608" text-anchor="middle">cross-region async replica</text>
+          <text class="s" x="1017" y="624" text-anchor="middle">RPO / RTO defined</text>
+          <text class="s" x="1017" y="640" text-anchor="middle">tested restore runbook</text>
+          <text class="s" x="1017" y="656" text-anchor="middle">multi-AZ before multi-region</text>
+
+          <rect class="bx-note" x="612" y="696" width="532" height="44" rx="10"/>
+          <text class="s" x="628" y="714">Graceful degradation: serve cached read-only catalog if writes are unhealthy.</text>
+          <text class="s" x="628" y="731">Observability: RED metrics · p95/p99 SLOs · queue depth · drift alerts · traces.</text>
+
+          <!-- Worker arrows to primary -->
+          <path class="lane" d="M 414 484 V 566" marker-end="url(#v2arrow)"/>
+          <text class="lbl" x="424" y="522">release expired holds</text>
+          <path class="lane" d="M 682 484 V 520 H 530 V 566" marker-end="url(#v2arrow)"/>
+          <text class="lbl" x="690" y="512">invariant checks</text>
+          <!-- PgBouncer → primary -->
+          <path class="lane-ind" d="M 1012 478 V 504 H 470 V 566" marker-end="url(#v2ind)"/>
+          <text class="lbl" x="700" y="498">bounded connections</text>
+
+          <!-- Green fix badges -->
+          <g><circle class="bdg" cx="484" cy="56" r="11"/><text class="bt" x="484" y="60">4</text></g>
+          <g><circle class="bdg" cx="752" cy="56" r="11"/><text class="bt" x="752" y="60">6</text></g>
+          <g><circle class="bdg" cx="488" cy="212" r="11"/><text class="bt" x="488" y="216">5</text></g>
+          <g><circle class="bdg" cx="1032" cy="212" r="11"/><text class="bt" x="1032" y="216">3</text></g>
+          <g><circle class="bdg" cx="534" cy="380" r="11"/><text class="bt" x="534" y="384">8</text></g>
+          <g><circle class="bdg" cx="802" cy="380" r="11"/><text class="bt" x="802" y="384">10</text></g>
+          <g><circle class="bdg" cx="1144" cy="394" r="11"/><text class="bt" x="1144" y="398">9</text></g>
+          <g><circle class="bdg" cx="580" cy="566" r="11"/><text class="bt" x="580" y="570">1</text></g>
+          <g><circle class="bdg" cx="558" cy="618" r="11"/><text class="bt" x="558" y="622">2</text></g>
+          <g><circle class="bdg" cx="860" cy="566" r="11"/><text class="bt" x="860" y="570">7</text></g>
+        </svg>
+      </div>
+      <div class="legend">
+        <span class="li"><span class="swatch"></span> request / read path</span>
+        <span class="li"><span class="swatch" style="border-color:#4f46e5"></span> pooled write path</span>
+        <span class="li"><span class="swatch dashed"></span> external payment dependency</span>
+        <span class="li"><span class="bub g">1</span> fix id → maps to issue 1</span>
+      </div>
+      <div style="padding:0 26px 24px">
+        <div class="grid-2">
+          <div>
+            <div class="flow">
+              <h4>Booking write path (v2)</h4>
+              <ol class="steps">
+                <li><strong>Admit.</strong> Edge rate-limits; admission control issues a paced token (waiting room for the rest). Only admitted requests reach booking pods.</li>
+                <li><strong>Idempotency gate.</strong> Insert key as IN_PROGRESS under unique (user, key); duplicates replay the stored result or get a retryable status. Never double-charge.</li>
+                <li><strong>Reserve route (short tx).</strong> <code>POST /api/bookings</code> — idempotency claim, validate tiers, insert order/payment/HELD items, allocate from that tier's 4 buckets (random fast path / split fallback) with <code>booking_allocations</code>, store 201 snapshot + <code>paymentUrl</code>. Commit — no external call.</li>
+                <li><strong>Pay route — charge (outside tx).</strong> <code>POST /api/bookings/:id/payment</code> — owner check, claim payment <code>PENDING → PROCESSING</code>, verify hold unexpired, run idempotent simulated charge keyed by order id (timeout + circuit breaker). Failure → release hold, 402.</li>
+                <li><strong>Pay route — confirm (short tx).</strong> Conditional HELD → CONFIRMED requiring unexpired; mark order PAID, payment SUCCEEDED, write <code>order.paid</code> outbox → 200. Expired during charge → refund/void compensation → 410.</li>
+                <li><strong>Async.</strong> Outbox emits events; reconciler checks payment ↔ order and counter drift; leased reaper expires stale holds using SKIP LOCKED batches.</li>
+              </ol>
+            </div>
+          </div>
+          <div>
+            <div class="flow">
+              <h4>Read path (v2)</h4>
+              <ul>
+                <li>Catalog + availability are served from the <strong>edge cache / CDN</strong> with stale-while-revalidate 1–5s. Counts are explicitly approximate.</li>
+                <li>Catalog pods read <strong>regional replicas</strong> on a miss and coalesce concurrent misses with singleflight + jittered TTL.</li>
+                <li>Redis holds <strong>display reads only</strong> — never the inventory source of truth.</li>
+                <li>If the UI's count was stale, booking returns 409 (sold out) — a designed UX state, not an error.</li>
+              </ul>
+            </div>
+            <div class="flow" style="margin-top:18px">
+              <h4>What changed structurally</h4>
+              <ul>
+                <li>Writes are <strong>paced</strong> (admission control) and <strong>spread</strong> (sub-buckets).</li>
+                <li>Payment is <strong>out of the transaction</strong> and idempotent, with compensation.</li>
+                <li>Reads leave the primary; cache misuse and stampedes are designed out.</li>
+                <li>Workers are <strong>leased</strong> and <strong>idempotent</strong>; expiry is conditional and lazy too.</li>
+                <li>Operations, HA and recoverability are named components, not assumptions.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-top:16px">
+          <div class="callout good" style="margin:0">
+            <span class="label">p95 &lt; 500ms — where the time goes</span>
+            Edge/TLS ≈ 40ms · gateway ≈ 5ms · API logic ≈ 15ms · reservation tx ≈ 20–40ms · simulated payment ≈ 5ms · confirm tx ≈ 20–40ms → roughly <strong>110ms of work</strong>, leaving network RTT headroom. Admission queue time is <em>not</em> counted in admitted-request p95 and is reported separately as queue wait. Cross-region writes: one home region; reads served regionally.
+          </div>
+          <div class="callout info" style="margin:0">
+            <span class="label">99.99% — what has to be true</span>
+            Multi-AZ stateless API, Postgres synchronous standby with automated failover, PITR + tested restore, outbox so replays are safe after failover, graceful read-only degradation, zero-downtime expand/contract migrations, SLO alerting, and runbooks. Four nines is a <strong>process</strong> property; v2 names the pieces rather than pretending to implement them.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 fix map -->
+    <section class="doc-section" id="a5">
+      <h2><span class="num">03</span> Fix map — every issue has an owner in v2</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-id">#</th><th>v1 issue</th><th>v2 fix (mechanism)</th><th>Where on the diagram</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><span class="idbubble green">1</span></td>
+              <td>Single write master, no HA/DR</td>
+              <td>Multi-AZ Postgres with synchronous standby + automated failover; read replicas; backups, PITR, cross-region async DR; expand/contract zero-downtime migrations; tested restore runbook.</td>
+              <td>Data band: primary, replicas, backups/DR</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">2</span></td>
+              <td>Hot-tier row contention</td>
+              <td>Split each tier's capacity into N <code>inventory_buckets</code>; decrement a chosen bucket atomically (retry or split qty across buckets). Availability = sum of buckets. Invariant job recomputes totals.</td>
+              <td>Primary: inventory_buckets</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">3</span></td>
+              <td>Payment inside DB tx</td>
+              <td>Reserve route (<code>POST /api/bookings</code>) → pay route (<code>POST /api/bookings/:id/payment</code>): payment claim <code>PENDING → PROCESSING</code>, charge outside tx (idempotent by order id), confirm/release/refund. Timeout + circuit breaker, compensation for expired hold.</td>
+              <td>Booking pods → Payment simulator (amber, dashed)</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">4</span></td>
+              <td>Stale replica reads + stampede</td>
+              <td>Edge/CDN cache for catalog + availability with stale-while-revalidate 1–5s; regional replicas for misses; counts explicitly approximate; 409 handled as designed UX. Singleflight coalesces misses; jittered TTLs.</td>
+              <td>Edge cache, Catalog pods, Read replicas</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">5</span></td>
+              <td>Cache churn / no coalescing</td>
+              <td>Redis cluster is display-only (never source of truth); write path does not invalidate synchronously — cache refreshes on TTL/stale-while-revalidate; singleflight on miss.</td>
+              <td>Redis cluster (multi-AZ)</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">6</span></td>
+              <td>No admissions / rate limit / fairness</td>
+              <td>Edge per-IP rate limit + WAF/bot mitigation; virtual waiting room with paced tokens sized to measured DB write capacity; per-user token bucket at gateway; fair FIFO; Retry-After; client backoff + jitter.</td>
+              <td>CDN + WAF/edge, Admission control, Gateway</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">7</span></td>
+              <td>Global writes cross-region</td>
+              <td>Edge anycast serves reads regionally; write path is single home region within the latency budget (few short round trips); DR replica exists for recovery, not active-active writes (documented as out of scope).</td>
+              <td>Edge band + Read replicas</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">8</span></td>
+              <td>Reaper single point / no lease</td>
+              <td>Leased worker (leader election/advisory lock); index (status, expires_at); batched <code>FOR UPDATE SKIP LOCKED</code>; conditional HELD → EXPIRED; releases increment only on winning transition; confirm is conditional + DB-clock; lazy expiry as fallback.</td>
+              <td>Hold reaper (leased)</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">9</span></td>
+              <td>Idempotency race, unbounded data, no pooling</td>
+              <td>Unique (user, key) + stored response snapshot; IN_PROGRESS handled; body hash conflict → 422; TTL cleanup. PgBouncer transaction pooling bounds connections. Orders partitioned by event/time; archival.</td>
+              <td>PgBouncer, primary idempotency/partition lines</td>
+            </tr>
+            <tr>
+              <td><span class="idbubble green">10</span></td>
+              <td>No failure / ops design</td>
+              <td>Outbox/event bus + reconciler (payment ↔ order, counter drift, auto-repair); circuit breakers/timeouts around payment; structured logs + traces + RED/p95/p99/queue/drift SLOs; graceful read-only degradation when writes are unhealthy.</td>
+              <td>Outbox, Reconciler, observability note, Payment simulator</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 06 build scope -->
+    <section class="doc-section" id="a6">
+      <h2><span class="num">04</span> Design intent vs. what we actually build</h2>
+      <p>The assignment asks for a working app plus a written path to scale. This split keeps the build honest and the README credible.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>v2 capability</th><th>Take-home build</th><th>README / design only</th></tr></thead>
+          <tbody>
+            <tr><td>Atomic conditional decrement + check constraint</td><td><span class="pill fix">Build</span> per-tier bucket rows + CHECK constraints + invariant view</td><td></td></tr>
+            <tr><td>Idempotency key (unique, stored response, IN_PROGRESS handling)</td><td><span class="pill fix">Build</span></td><td></td></tr>
+            <tr><td>Holds with TTL, conditional confirm, leased reaper + lazy expiry, DB clock</td><td><span class="pill fix">Build</span></td><td></td></tr>
+            <tr><td>Simulated payment outside tx, failure injection, refund/void compensation</td><td><span class="pill fix">Build</span></td><td></td></tr>
+            <tr><td>Parallel race tests, idempotency race, invariant checks</td><td><span class="pill fix">Build</span></td><td></td></tr>
+            <tr><td>Configurable DB pool + read-only sold-out fast path</td><td><span class="pill fix">Build</span> <code>DB_MAX_OPEN_CONNS</code>/<code>DB_MAX_IDLE_CONNS</code>, combined user+idempotency and catalog+availability queries, client same-key retries</td><td><span class="pill med">Document</span> PgBouncer at multi-pod scale</td></tr>
+            <tr><td>PgBouncer / orders partitioning, archival</td><td></td><td><span class="pill med">Document</span> + schema notes</td></tr>
+            <tr><td>Per-tier bucket inventory sharding (4 buckets per event×tier) + allocation ledger</td><td><span class="pill fix">Build</span> migration 006 + allocation/release/restore logic</td><td><span class="pill med">Document</span> larger bucket counts / queueing</td></tr>
+            <tr><td>Edge cache, CDN, Redis cluster, regional replicas</td><td></td><td><span class="pill med">Document</span> (read path may use simple in-process cache)</td></tr>
+            <tr><td>Admission control / virtual waiting room, WAF, rate limiting</td><td></td><td><span class="pill med">Document</span> with throughput estimate</td></tr>
+            <tr><td>Multi-AZ, failover, PITR, DR, observability stack</td><td></td><td><span class="pill med">Document</span> (99.99% / p95 / 1M DAU sections)</td></tr>
+            <tr><td>Outbox + reconciler workers</td><td><span class="pill high">Lite</span> reconciliation check script/test</td><td><span class="pill med">Document</span> full pipeline</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout rule">
+        <span class="label">Takeaway</span>
+        <strong>v1 teaches us what to prove. v2 teaches us what to write down.</strong>
+        Implemented correctness core from v2: reserve/pay routes, idempotency, holds, per-tier bucketed inventory, PROCESSING payment claim, reaper, compensation, logs and tests. Scaling shell (admission control, edge cache, HA/DR, connection pooling at scale) stays documented above.
+      </div>
+    </section>
+
+  </div>
+
+  <footer class="footer">
+    Architecture review companion to <a href="index.html">index.html</a> · sources: <code>DESIGN.md</code>, <code>REQUIREMENTS.md</code>, <code>QUESTIONS.md</code>.
+  </footer>
+</main>
+
+<script>
+(function () {
+  var body = document.body;
+  var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar a[href^="#"]'));
+  var sections = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  var ticking = false;
+
+  function setActive(id) {
+    links.forEach(function (a) {
+      a.classList.toggle('active', a.getAttribute('href') === '#' + id);
+    });
+  }
+
+  window.addEventListener('scroll', function () {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(function () {
+      ticking = false;
+      var current = sections[0];
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getBoundingClientRect().top <= 130) current = sections[i];
+      }
+      if (current) setActive(current.id);
+    });
+  }, { passive: true });
+
+  document.getElementById('menuBtn').addEventListener('click', function () {
+    body.classList.toggle('nav-open');
+  });
+  document.getElementById('overlay').addEventListener('click', function () {
+    body.classList.remove('nav-open');
+  });
+  links.forEach(function (a) {
+    a.addEventListener('click', function () { body.classList.remove('nav-open'); });
+  });
+
+  window.addEventListener('load', function () {
+    if (location.hash) {
+      var el = document.querySelector(location.hash);
+      if (el) setTimeout(function () { el.scrollIntoView({ block: 'start' }); }, 50);
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Database Schema — PostgreSQL · Ticket Booking</title>
+<style>
+  :root{
+    --bg:#f5f6fa; --surface:#fff; --ink:#0f172a; --body:#334155; --muted:#64748b;
+    --line:#e2e8f0; --accent:#4f46e5; --accent-soft:#eef2ff; --accent-ink:#3730a3;
+    --green:#047857; --green-bg:#ecfdf5; --amber:#b45309; --amber-bg:#fffbeb;
+    --red:#b91c1c; --red-bg:#fef2f2; --sidebar:#0f172a; --radius:14px;
+    --shadow:0 1px 2px rgba(15,23,42,.04), 0 8px 24px rgba(15,23,42,.05);
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--body);font-family:var(--sans);font-size:15.5px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  code{font-family:var(--mono);font-size:.86em;background:#f1f5f9;border:1px solid #e2e8f0;padding:1px 6px;border-radius:6px;color:#334155;white-space:nowrap}
+
+  .sidebar{position:fixed;inset:0 auto 0 0;width:272px;background:var(--sidebar);color:#cbd5e1;padding:26px 18px 32px;overflow-y:auto;z-index:40;transition:transform .25s ease}
+  .brand{display:flex;align-items:center;gap:12px;padding:0 8px 22px;border-bottom:1px solid rgba(255,255,255,.09);margin-bottom:18px}
+  .brand-mark{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#22d3ee);display:grid;place-items:center;color:#fff;font-weight:800;font-size:11px;flex:none}
+  .brand strong{display:block;color:#fff;font-size:14.5px}
+  .brand span{display:block;font-size:11.5px;color:#94a3b8;margin-top:1px}
+  .nav-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.14em;color:#64748b;padding:6px 10px 8px;font-weight:700}
+  .sidebar a{display:block;color:#94a3b8;text-decoration:none;font-size:13px;padding:6px 10px;border-radius:8px;border-left:2px solid transparent;transition:all .15s}
+  .sidebar a:hover{color:#e2e8f0;background:rgba(255,255,255,.05)}
+  .sidebar a.active{color:#fff;background:rgba(99,102,241,.18);border-left-color:#818cf8}
+  .sidebar .doclinks{margin-top:22px;padding-top:16px;border-top:1px solid rgba(255,255,255,.09)}
+  .sidebar .doclinks a{font-size:12.5px;color:#94a3b8}
+  .sidebar-foot{margin-top:22px;padding:14px 12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:12px;font-size:12px;color:#94a3b8;line-height:1.5}
+  .sidebar-foot strong{color:#e2e8f0;display:block;margin-bottom:2px;font-size:12px}
+
+  .main{margin-left:272px;min-height:100vh}
+  .topbar{display:none;position:sticky;top:0;z-index:30;background:rgba(15,23,42,.96);backdrop-filter:blur(8px);color:#fff;padding:12px 16px;align-items:center;gap:12px}
+  .topbar button{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:36px;height:36px;font-size:17px;cursor:pointer}
+  .topbar span{font-size:14px;font-weight:600}
+  .overlay{display:none;position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:35}
+
+  .hero{padding:46px 52px 26px;max-width:1280px}
+  .eyebrow{font-size:11.5px;text-transform:uppercase;letter-spacing:.16em;font-weight:700;color:var(--accent)}
+  .hero h1{font-size:clamp(28px,3.4vw,40px);letter-spacing:-.03em;line-height:1.12;color:var(--ink);margin:10px 0 12px;font-weight:800}
+  .hero p.lead{font-size:16.5px;color:var(--muted);max-width:780px;margin:0 0 20px}
+  .badges{display:flex;flex-wrap:wrap;gap:8px}
+  .badge{font-size:12px;font-weight:600;padding:5px 11px;border-radius:999px;background:var(--surface);border:1px solid var(--line);color:#475569}
+  .badge.accent{background:var(--accent-soft);border-color:#c7d2fe;color:var(--accent-ink)}
+  .badge.green{background:var(--green-bg);border-color:#a7f3d0;color:var(--green)}
+  .badge.red{background:var(--red-bg);border-color:#fecaca;color:var(--red)}
+
+  .panels{padding:8px 52px 90px;max-width:1280px}
+  .doc-section{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:28px 32px;margin:0 0 18px;box-shadow:var(--shadow);scroll-margin-top:22px}
+  .doc-section h2{font-size:20px;letter-spacing:-.02em;color:var(--ink);margin:0 0 12px;font-weight:750;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .doc-section h2 .num{font-size:12px;font-weight:700;color:var(--accent);background:var(--accent-soft);padding:3px 8px;border-radius:7px;flex:none}
+  .doc-section h3{font-size:15.5px;color:var(--ink);margin:26px 0 8px;font-weight:700;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+  .doc-section h3 .tname{font-family:var(--mono);font-size:14px;background:#f1f5f9;border:1px solid var(--line);padding:2px 8px;border-radius:7px}
+  .doc-section p{margin:0 0 12px}
+  .doc-section ul,.doc-section ol{margin:0 0 12px;padding-left:22px}
+  .doc-section li{margin:5px 0}
+  .doc-section li strong{color:var(--ink)}
+  .doc-section > :last-child{margin-bottom:0}
+
+  .callout{border-radius:12px;padding:16px 18px;margin:14px 0;border:1px solid;font-size:14.5px}
+  .callout .label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.12em;font-weight:800;margin-bottom:4px;opacity:.85}
+  .callout.rule{background:linear-gradient(135deg,#eef2ff,#f0f9ff);border-color:#c7d2fe;color:#312e81}
+  .callout.warn{background:var(--amber-bg);border-color:#fde68a;color:#78350f}
+  .callout.good{background:var(--green-bg);border-color:#a7f3d0;color:#065f46}
+  .callout.info{background:#f8fafc;border-color:var(--line);color:#334155}
+  .callout strong{color:inherit}
+
+  .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:12px 0 16px}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--surface)}
+  th{background:#f8fafc;text-align:left;font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);padding:10px 14px;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:9px 14px;border-bottom:1px solid #f1f5f9;vertical-align:top;line-height:1.5}
+  tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:#fafbff}
+  td strong{color:var(--ink)}
+  td code,th code{font-size:12px}
+  .col-c{width:190px}
+  .col-t{width:130px}
+
+  .pill{display:inline-block;font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;white-space:nowrap;letter-spacing:.02em}
+  .pill.pk{background:#eef2ff;color:#3730a3;border:1px solid #c7d2fe}
+  .pill.fk{background:#ecfeff;color:#155e75;border:1px solid #a5f3fc}
+  .pill.uq{background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe}
+  .pill.chk{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0}
+  .pill.idx{background:#fff7ed;color:#c2410c;border:1px solid #fed7aa}
+  .pill.fix{background:var(--green-bg);color:var(--green);border:1px solid #a7f3d0}
+  .pill.med{background:#f1f5f9;color:#475569;border:1px solid #e2e8f0}
+  .pill.high{background:var(--amber-bg);color:var(--amber);border:1px solid #fde68a}
+
+  .grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+  .grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0}
+  .stat{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fcfcfe}
+  .stat .n{font-size:22px;font-weight:800;letter-spacing:-.02em;color:var(--ink);line-height:1.2}
+  .stat .l{font-size:12px;color:var(--muted);margin-top:2px}
+  .card{border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:#fcfcfe}
+  .card h4{margin:0 0 6px;font-size:14px;color:var(--ink)}
+  .card p{margin:0;font-size:13.5px;color:var(--body)}
+  .card .tag{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:5px}
+
+  .diagram-body{padding:14px 20px 6px;overflow-x:auto}
+  .diagram-body svg{display:block;width:100%;height:auto;min-width:980px;border-radius:12px;background:#fff;border:1px solid var(--line)}
+  .legend{display:flex;flex-wrap:wrap;gap:12px 20px;padding:0 24px 20px;font-size:12.5px;color:var(--muted)}
+  .legend .li{display:flex;align-items:center;gap:7px}
+  .legend .keychip{font-family:var(--mono);font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:5px;border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3}
+
+  .state-flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 4px;font-size:13px}
+  .state{border:1px solid var(--line);background:#fff;border-radius:10px;padding:6px 12px;font-weight:700;color:var(--ink);font-family:var(--mono);font-size:12px}
+  .state.good{background:var(--green-bg);border-color:#a7f3d0;color:var(--green)}
+  .state.bad{background:var(--red-bg);border-color:#fecaca;color:var(--red)}
+  .state.warn{background:var(--amber-bg);border-color:#fde68a;color:var(--amber)}
+  .state-arrow{color:#94a3b8;font-weight:700}
+  .state-note{font-size:12px;color:var(--muted);margin-left:4px}
+
+  .sqlblock{position:relative;margin:12px 0 16px}
+  .sqlblock pre{margin:0;background:#0f172a;color:#e2e8f0;border-radius:12px;padding:18px 20px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6;border:1px solid #1e293b}
+  .sqlblock .copy{position:absolute;top:10px;right:10px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);color:#cbd5e1;font:inherit;font-size:11.5px;font-weight:600;padding:5px 10px;border-radius:8px;cursor:pointer}
+  .sqlblock .copy:hover{background:rgba(255,255,255,.15);color:#fff}
+  .sqlblock .filetag{font-family:var(--mono);font-size:11px;color:var(--muted);margin:0 0 4px}
+
+  .invariants{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px}
+  .inv{font-size:12.5px;font-weight:600;background:#f8fafc;border:1px solid var(--line);padding:6px 11px;border-radius:9px;color:#334155}
+  .inv b{color:var(--accent);margin-right:4px}
+
+  .footer{max-width:1280px;padding:0 52px 46px;color:var(--muted);font-size:12.5px}
+  .footer a{color:var(--accent);text-decoration:none}
+
+  @media (max-width: 960px){
+    .sidebar{transform:translateX(-100%);width:280px}
+    body.nav-open .sidebar{transform:none;box-shadow:0 0 60px rgba(0,0,0,.4)}
+    body.nav-open .overlay{display:block}
+    .main{margin-left:0}
+    .topbar{display:flex}
+    .hero{padding:26px 20px 20px}
+    .panels{padding:16px 20px 70px}
+    .doc-section{padding:20px 18px}
+    .footer{padding:0 20px 40px}
+    .grid-2,.grid-4{grid-template-columns:1fr}
+  }
+  @media print{
+    .sidebar,.topbar,.overlay,.copy{display:none!important}
+    .main{margin:0}
+    .panels{padding:0}
+    .doc-section{box-shadow:none;break-inside:avoid}
+    .diagram-body svg{min-width:0}
+  }
+</style>
+</head>
+<body>
+
+<div class="overlay" id="overlay"></div>
+
+<aside class="sidebar" id="sidebar">
+  <div class="brand">
+    <div class="brand-mark">DB</div>
+    <div><strong>Database Schema</strong><span>PostgreSQL · Ticket Booking</span></div>
+  </div>
+  <div class="nav-label">Schema</div>
+  <a href="#d1" class="active">Overview</a>
+  <a href="#d2">ER diagram</a>
+  <a href="#d3">States &amp; invariants</a>
+  <a href="#d4">Tables</a>
+  <a href="#d4-users" style="padding-left:22px;font-size:12.5px">users</a>
+  <a href="#d4-events" style="padding-left:22px;font-size:12.5px">events</a>
+  <a href="#d4-tiers" style="padding-left:22px;font-size:12.5px">ticket_tiers</a>
+  <a href="#d4-orders" style="padding-left:22px;font-size:12.5px">orders</a>
+  <a href="#d4-order-items" style="padding-left:22px;font-size:12.5px">order_items</a>
+  <a href="#d4-idem" style="padding-left:22px;font-size:12.5px">idempotency_keys</a>
+  <a href="#d4-payments" style="padding-left:22px;font-size:12.5px">payments</a>
+  <a href="#d4-outbox" style="padding-left:22px;font-size:12.5px">outbox_events</a>
+  <a href="#d4-extra" style="padding-left:22px;font-size:12.5px">triggers &amp; views</a>
+  <a href="#d5">Seed data</a>
+  <a href="#d6">Intended SQL usage</a>
+  <a href="#d7">Full DDL</a>
+  <a href="#d8">Decisions &amp; notes</a>
+  <div class="doclinks">
+    <div class="nav-label">Documents</div>
+    <a href="index.html">Design &amp; Requirements</a>
+    <a href="architecture.html">Architecture Review</a>
+    <a href="api.html">API Reference</a>
+    <a href="stress-report.html">Stress Test Report</a>
+    <a href="DESIGN.md">DESIGN.md</a>
+  </div>
+  <div class="sidebar-foot">
+    <strong>Source of truth</strong>
+    PostgreSQL transactional store. Invariant: <code style="background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12);color:#c7d2fe">remaining ≥ 0</code> and counter matches ledger.
+  </div>
+</aside>
+
+<div class="topbar">
+  <button id="menuBtn" aria-label="Open navigation">☰</button>
+  <span>Database Schema · Ticket Booking</span>
+</div>
+
+<main class="main">
+  <header class="hero">
+    <div class="eyebrow">Data Model · v1 Schema</div>
+    <h1>PostgreSQL Schema — Ticket Booking</h1>
+    <p class="lead">Eight tables, one transactional core, no separate holds table to drift. Inventory counters are guarded by constraints and an invariant view; idempotency and payment idempotency are enforced by unique keys; money is integer cents in USD; time is <code>timestamptz</code> in UTC.</p>
+    <div class="badges">
+      <span class="badge accent">PostgreSQL 13+</span>
+      <span class="badge">8 tables · 2 views</span>
+      <span class="badge green">remaining ≥ 0</span>
+      <span class="badge">Integer cents · USD</span>
+      <span class="badge">UUID keys</span>
+      <span class="badge">timestamptz · UTC</span>
+    </div>
+  </header>
+
+  <div class="panels">
+
+    <!-- 01 Overview -->
+    <section class="doc-section" id="d1">
+      <h2><span class="num">01</span> Overview</h2>
+      <div class="grid-4">
+        <div class="stat"><div class="n">10</div><div class="l">tables</div></div>
+        <div class="stat"><div class="n">2</div><div class="l">views (availability + invariant check)</div></div>
+        <div class="stat"><div class="n">0</div><div class="l">separate hold tables — lifecycle lives on order_items</div></div>
+        <div class="stat"><div class="n">100%</div><div class="l">of state changes guarded by CHECKs / FKs / unique keys</div></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Table</th><th>Role</th><th>Key guarantees</th></tr></thead>
+          <tbody>
+            <tr><td><code>users</code></td><td>Mocked identities (no auth)</td><td>PK uuid · timezone + country for global display</td></tr>
+            <tr><td><code>events</code></td><td>Seeded concert metadata (capacity/availability derived from tiers/buckets)</td><td>PK uuid · unique slug · currency USD</td></tr>
+            <tr><td><code>ticket_tiers</code></td><td>VIP / Front Row / GA pricing, per-order limits and <strong>tier quota</strong> (<code>capacity</code> 50/100/500)</td><td>unique <code>code</code> · <code>capacity &gt; 0</code> · <code>price_cents &gt; 0</code> · <code>max_per_order &gt; 0</code></td></tr>
+            <tr><td><code>inventory_buckets</code></td><td>4 sub-buckets per (event, tier) holding the live <code>remaining</code> counter (spreads hot-row contention + per-tier availability)</td><td>unique <code>(event_id, tier_id, bucket_no)</code> · <code>remaining &ge; 0</code> · <code>remaining &le; capacity</code> · sum(bucket capacity) = tier capacity</td></tr>
+            <tr><td><code>booking_allocations</code></td><td>Which bucket(s) each order item consumed (supports split across buckets)</td><td>unique <code>(order_item_id, bucket_id)</code> · <code>qty &gt; 0</code> · sum per active item = item qty</td></tr>
+            <tr><td><code>orders</code></td><td>One booking attempt per user</td><td>status machine · <code>total_cents</code> server-computed · expiry deadline</td></tr>
+            <tr><td><code>order_items</code></td><td>Line item <em>and</em> hold ledger (<code>HELD → CONFIRMED / RELEASED / EXPIRED</code>)</td><td>unique <code>(order_id, tier_id)</code> · <code>qty &gt; 0</code> · HELD requires <code>expires_at</code></td></tr>
+            <tr><td><code>idempotency_keys</code></td><td>Request de-duplication + stored response replay</td><td>PK <code>(user_id, key)</code> · request hash · 24h TTL field</td></tr>
+            <tr><td><code>payments</code></td><td>Simulated payment attempt, one per order</td><td>unique <code>order_id</code> · unique <code>provider_ref</code> · status machine</td></tr>
+            <tr><td><code>outbox_events</code></td><td>Reliable async events (payment, expiry, reconcile)</td><td>identity PK · pending index · attempts counter</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout rule">
+        <span class="label">The one invariant everything hangs on</span>
+        <strong>For every event × tier: <code>SUM(inventory_buckets.capacity) = ticket_tiers.capacity</code>, and <code>SUM(inventory_buckets.remaining) = ticket_tiers.capacity − SUM(active HELD/CONFIRMED order_items.qty for that tier)</code>, with every bucket's <code>remaining ≥ 0</code>.</strong>
+        Reserving atomically decrements one bucket of the requested tier (random fast path) or splits across that tier's buckets in canonical order, recording each take in <code>booking_allocations</code> in the same transaction; releasing/expiring restores those exact buckets exactly once via conditional item transitions; confirming leaves buckets untouched. Event capacity/remaining are sums across tiers. The <code>event_invariant_violations</code> view checks every event×tier bucket sum, allocations and ledger.
+      </div>
+    </section>
+
+    <!-- 02 ER -->
+    <section class="doc-section" id="d2" style="padding:22px 0 8px">
+      <h2 style="padding:0 32px"><span class="num">02</span> ER diagram</h2>
+      <div class="diagram-body">
+        <svg viewBox="0 0 1320 810" role="img" aria-label="Entity relationship diagram for the ticket booking schema" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="erl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#64748b"/>
+            </marker>
+            <style>
+              .ent{fill:#ffffff;stroke:#cbd5e1;stroke-width:1.4}
+              .enthead{fill:#eef2ff;stroke:#cbd5e1;stroke-width:1.4}
+              .enthead2{fill:#ecfdf5;stroke:#cbd5e1;stroke-width:1.4}
+              .enthead3{fill:#fff7ed;stroke:#cbd5e1;stroke-width:1.4}
+              .enthead4{fill:#f5f3ff;stroke:#cbd5e1;stroke-width:1.4}
+              .ename{font:700 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#0f172a}
+              .row{font:400 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#475569}
+              .rowk{font:700 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#3730a3}
+              .rowfk{font:600 10.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#0e7490}
+              .rel{stroke:#64748b;stroke-width:1.35;fill:none}
+              .rell{font:700 9.5px -apple-system,"Segoe UI",Roboto,Arial,sans-serif;fill:#64748b}
+              .note{font:400 9.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#94a3b8}
+            </style>
+          </defs>
+
+          <!-- users -->
+          <rect class="ent" x="24" y="32" width="212" height="150" rx="10"/>
+          <rect class="enthead" x="24" y="32" width="212" height="26" rx="10"/>
+          <text class="ename" x="36" y="49">users</text>
+          <text class="rowk" x="36" y="72">id</text><text class="row" x="126" y="72">uuid PK</text>
+          <text class="row" x="36" y="88">display_name</text><text class="row" x="126" y="88">text</text>
+          <text class="row" x="36" y="104">timezone</text><text class="row" x="126" y="104">text</text>
+          <text class="row" x="36" y="120">country_code</text><text class="row" x="126" y="120">char(2)</text>
+          <text class="row" x="36" y="136">created_at</text><text class="row" x="126" y="136">timestamptz</text>
+          <text class="note" x="36" y="162">mock identities · no auth</text>
+
+          <!-- events -->
+          <rect class="ent" x="24" y="220" width="212" height="186" rx="10"/>
+          <rect class="enthead" x="24" y="220" width="212" height="26" rx="10"/>
+          <text class="ename" x="36" y="237">events</text>
+          <text class="rowk" x="36" y="260">id</text><text class="row" x="126" y="260">uuid PK</text>
+          <text class="row" x="36" y="275">slug</text><text class="row" x="126" y="275">text UNIQUE</text>
+          <text class="row" x="36" y="290">name · venue</text><text class="row" x="126" y="290">text</text>
+          <text class="row" x="36" y="305">starts_at</text><text class="row" x="126" y="305">timestamptz</text>
+          <text class="row" x="36" y="320">timezone</text><text class="row" x="126" y="320">text</text>
+          <text class="row" x="36" y="335">currency</text><text class="row" x="126" y="335">USD CHECK</text>
+          <text class="row" x="36" y="350">created_at · updated_at</text>
+          <text class="note" x="36" y="374">meta only — capacity/remaining</text>
+          <text class="note" x="36" y="388">are derived from tiers × buckets</text>
+
+          <!-- inventory_buckets -->
+          <rect class="ent" x="24" y="452" width="212" height="232" rx="10"/>
+          <rect class="enthead3" x="24" y="452" width="212" height="26" rx="10"/>
+          <text class="ename" x="36" y="469">inventory_buckets</text>
+          <text class="rowk" x="36" y="492">id</text><text class="row" x="126" y="492">uuid PK</text>
+          <text class="rowfk" x="36" y="508">event_id</text><text class="rowfk" x="126" y="508">FK → events</text>
+          <text class="rowfk" x="36" y="524">tier_id</text><text class="rowfk" x="126" y="524">FK → tiers</text>
+          <text class="row" x="36" y="540">bucket_no</text><text class="row" x="126" y="540">int ≥ 0</text>
+          <text class="row" x="36" y="556">capacity</text><text class="row" x="126" y="556">int &gt; 0</text>
+          <text class="row" x="36" y="572">remaining</text><text class="row" x="126" y="572">int</text>
+          <text class="row" x="36" y="588">created_at · updated_at</text>
+          <text class="row" x="36" y="604">UNIQUE(event, tier, no)</text>
+          <text class="row" x="36" y="620">CHECK remaining ≥ 0</text>
+          <text class="row" x="36" y="636">CHECK remaining ≤ capacity</text>
+          <text class="note" x="36" y="658">4 buckets per event×tier</text>
+          <text class="note" x="36" y="672">sum(capacity) = tier.capacity</text>
+
+          <!-- ticket_tiers -->
+          <rect class="ent" x="286" y="32" width="246" height="212" rx="10"/>
+          <rect class="enthead" x="286" y="32" width="246" height="26" rx="10"/>
+          <text class="ename" x="298" y="49">ticket_tiers</text>
+          <text class="rowk" x="298" y="72">id</text><text class="row" x="390" y="72">uuid PK</text>
+          <text class="row" x="298" y="88">code</text><text class="row" x="390" y="88">VIP|FRONT_ROW|GA</text>
+          <text class="row" x="298" y="104">name</text><text class="row" x="390" y="104">text</text>
+          <text class="row" x="298" y="120">price_cents</text><text class="row" x="390" y="120">integer &gt; 0</text>
+          <text class="row" x="298" y="136">capacity</text><text class="row" x="390" y="136">integer 50/100/500</text>
+          <text class="row" x="298" y="152">max_per_order</text><text class="row" x="390" y="152">integer (6)</text>
+          <text class="row" x="298" y="168">sort_order</text><text class="row" x="390" y="168">smallint</text>
+          <text class="row" x="298" y="184">created_at · updated_at</text>
+          <text class="row" x="298" y="200">UNIQUE(code)</text>
+          <text class="note" x="298" y="222">quota per tier · 4 buckets/event×tier</text>
+
+          <!-- orders -->
+          <rect class="ent" x="286" y="292" width="246" height="230" rx="10"/>
+          <rect class="enthead" x="286" y="292" width="246" height="26" rx="10"/>
+          <text class="ename" x="298" y="309">orders</text>
+          <text class="rowk" x="298" y="332">id</text><text class="row" x="390" y="332">uuid PK</text>
+          <text class="rowfk" x="298" y="348">user_id</text><text class="rowfk" x="390" y="348">FK → users</text>
+          <text class="rowfk" x="298" y="364">event_id</text><text class="rowfk" x="390" y="364">FK → events</text>
+          <text class="row" x="298" y="380">status</text><text class="row" x="390" y="380">PENDING_PAYMENT → …</text>
+          <text class="row" x="298" y="396">total_cents</text><text class="row" x="390" y="396">integer ≥ 0</text>
+          <text class="row" x="298" y="412">currency</text><text class="row" x="390" y="412">USD CHECK</text>
+          <text class="row" x="298" y="428">expires_at</text><text class="row" x="390" y="428">timestamptz</text>
+          <text class="row" x="298" y="444">paid_at</text><text class="row" x="390" y="444">timestamptz NULL</text>
+          <text class="row" x="298" y="460">created_at · updated_at</text>
+          <text class="row" x="298" y="476">idx (user_id, created_at desc)</text>
+          <text class="row" x="298" y="492">CHECK PAID ⇒ paid_at</text>
+          <text class="row" x="298" y="508">idx pending expiry</text>
+
+          <!-- booking_allocations -->
+          <rect class="ent" x="286" y="570" width="246" height="176" rx="10"/>
+          <rect class="enthead4" x="286" y="570" width="246" height="26" rx="10"/>
+          <text class="ename" x="298" y="587">booking_allocations</text>
+          <text class="rowk" x="298" y="610">id</text><text class="row" x="390" y="610">bigint PK</text>
+          <text class="rowfk" x="298" y="626">order_item_id</text><text class="rowfk" x="418" y="626">FK → order_items</text>
+          <text class="rowfk" x="298" y="642">bucket_id</text><text class="rowfk" x="418" y="642">FK → inv_buckets</text>
+          <text class="row" x="298" y="658">qty</text><text class="row" x="418" y="658">integer &gt; 0</text>
+          <text class="row" x="298" y="674">created_at</text><text class="row" x="418" y="674">timestamptz</text>
+          <text class="row" x="298" y="690">UNIQUE(item, bucket)</text>
+          <text class="note" x="298" y="712">bucket consumption ledger</text>
+          <text class="note" x="298" y="726">sum per active item = item.qty</text>
+
+          <!-- order_items -->
+          <rect class="ent" x="584" y="32" width="268" height="254" rx="10"/>
+          <rect class="enthead2" x="584" y="32" width="268" height="26" rx="10"/>
+          <text class="ename" x="596" y="49">order_items</text>
+          <text class="rowk" x="596" y="72">id</text><text class="row" x="716" y="72">uuid PK</text>
+          <text class="rowfk" x="596" y="88">order_id</text><text class="rowfk" x="716" y="88">FK → orders</text>
+          <text class="rowfk" x="596" y="104">tier_id</text><text class="rowfk" x="716" y="104">FK → ticket_tiers</text>
+          <text class="row" x="596" y="120">qty</text><text class="row" x="716" y="120">integer CHECK &gt; 0</text>
+          <text class="row" x="596" y="136">unit_price_cents</text><text class="row" x="716" y="136">integer</text>
+          <text class="row" x="596" y="152">line_total_cents</text><text class="row" x="716" y="152">generated</text>
+          <text class="row" x="596" y="168">status</text><text class="row" x="716" y="168">HELD|CONFIRMED|…</text>
+          <text class="row" x="596" y="184">expires_at</text><text class="row" x="716" y="184">timestamptz NULL</text>
+          <text class="row" x="596" y="200">created_at · updated_at</text>
+          <text class="row" x="596" y="216">UNIQUE(order_id, tier_id)</text>
+          <text class="row" x="596" y="232">CHECK HELD ⇒ expires_at</text>
+          <text class="row" x="596" y="248">idx (expires_at) WHERE HELD</text>
+          <text class="note" x="596" y="268">line item + hold ledger in one row</text>
+          <text class="note" x="596" y="280">HELD → CONFIRMED / RELEASED / EXPIRED</text>
+
+          <!-- idempotency_keys -->
+          <rect class="ent" x="584" y="336" width="268" height="214" rx="10"/>
+          <rect class="enthead" x="584" y="336" width="268" height="26" rx="10"/>
+          <text class="ename" x="596" y="353">idempotency_keys</text>
+          <text class="rowk" x="596" y="376">user_id + key</text><text class="row" x="716" y="376">PK</text>
+          <text class="rowfk" x="596" y="392">user_id</text><text class="rowfk" x="716" y="392">FK → users</text>
+          <text class="row" x="596" y="408">request_hash</text><text class="row" x="716" y="408">text</text>
+          <text class="row" x="596" y="424">status</text><text class="row" x="716" y="424">IN_PROGRESS|COMPLETED</text>
+          <text class="rowfk" x="596" y="440">order_id</text><text class="rowfk" x="716" y="440">FK → orders</text>
+          <text class="row" x="596" y="456">response_status</text><text class="row" x="716" y="456">integer</text>
+          <text class="row" x="596" y="472">response_body</text><text class="row" x="716" y="472">jsonb</text>
+          <text class="row" x="596" y="488">created_at · updated_at</text>
+          <text class="row" x="596" y="504">expires_at</text><text class="row" x="716" y="504">24h TTL · idx</text>
+          <text class="row" x="596" y="520">CHECK COMPLETED ⇒ snapshot</text>
+          <text class="note" x="596" y="540">replay returns stored snapshot</text>
+
+          <!-- payments -->
+          <rect class="ent" x="902" y="32" width="258" height="198" rx="10"/>
+          <rect class="enthead" x="902" y="32" width="258" height="26" rx="10"/>
+          <text class="ename" x="914" y="49">payments</text>
+          <text class="rowk" x="914" y="72">id</text><text class="row" x="1012" y="72">uuid PK</text>
+          <text class="rowfk" x="914" y="88">order_id</text><text class="rowfk" x="1012" y="88">UQ FK → orders</text>
+          <text class="row" x="914" y="104">amount_cents</text><text class="row" x="1012" y="104">integer &gt; 0</text>
+          <text class="row" x="914" y="120">currency</text><text class="row" x="1012" y="120">USD CHECK</text>
+          <text class="row" x="914" y="136">status</text><text class="row" x="1012" y="136">PENDING|PROCESSING|…</text>
+          <text class="row" x="914" y="152">provider</text><text class="row" x="1012" y="152">simulated</text>
+          <text class="row" x="914" y="168">provider_ref</text><text class="row" x="1012" y="168">text UNIQUE</text>
+          <text class="row" x="914" y="184">failure_reason</text><text class="row" x="1012" y="184">text NULL</text>
+          <text class="row" x="914" y="200">created_at · updated_at</text>
+          <text class="note" x="914" y="220">one charge attempt per order</text>
+
+          <!-- outbox_events -->
+          <rect class="ent" x="902" y="278" width="258" height="198" rx="10"/>
+          <rect class="enthead" x="902" y="278" width="258" height="26" rx="10"/>
+          <text class="ename" x="914" y="295">outbox_events</text>
+          <text class="rowk" x="914" y="318">id</text><text class="row" x="1012" y="318">bigint PK</text>
+          <text class="row" x="914" y="334">aggregate_type</text><text class="row" x="1012" y="334">text</text>
+          <text class="row" x="914" y="350">aggregate_id</text><text class="row" x="1012" y="350">uuid (no FK)</text>
+          <text class="row" x="914" y="366">event_type</text><text class="row" x="1012" y="366">text</text>
+          <text class="row" x="914" y="382">payload</text><text class="row" x="1012" y="382">jsonb</text>
+          <text class="row" x="914" y="398">available_at</text><text class="row" x="1012" y="398">timestamptz</text>
+          <text class="row" x="914" y="414">processed_at</text><text class="row" x="1012" y="414">timestamptz NULL</text>
+          <text class="row" x="914" y="430">attempts</text><text class="row" x="1012" y="430">integer ≥ 0</text>
+          <text class="row" x="914" y="446">last_error</text><text class="row" x="1012" y="446">text NULL</text>
+          <text class="note" x="914" y="466">logical refs only (replay-safe)</text>
+
+          <!-- relationships -->
+          <!-- users 1:N orders -->
+          <path class="rel" d="M 236 116 H 248 V 348 H 286" marker-end="url(#erl)"/>
+          <text class="rell" x="240" y="110">1</text>
+          <text class="rell" x="266" y="342">N</text>
+
+          <!-- events 1:N orders -->
+          <path class="rel" d="M 236 360 H 264 V 448 H 286" marker-end="url(#erl)"/>
+          <text class="rell" x="240" y="354">1</text>
+          <text class="rell" x="268" y="442">N</text>
+
+          <!-- events 1:N inventory_buckets -->
+          <path class="rel" d="M 130 406 V 452" marker-end="url(#erl)"/>
+          <text class="rell" x="138" y="416">1</text>
+          <text class="rell" x="138" y="444">N</text>
+
+          <!-- ticket_tiers 1:N inventory_buckets -->
+          <path class="rel" d="M 286 140 H 274 V 520 H 236" marker-end="url(#erl)"/>
+          <text class="rell" x="280" y="134">1</text>
+          <text class="rell" x="242" y="514">N</text>
+
+          <!-- ticket_tiers 1:N order_items (routed above) -->
+          <path class="rel" d="M 410 32 V 14 H 700 V 32" marker-end="url(#erl)"/>
+          <text class="rell" x="418" y="26">1</text>
+          <text class="rell" x="692" y="26">N</text>
+
+          <!-- orders 1:N order_items -->
+          <path class="rel" d="M 470 292 V 266 H 566 V 148 H 584" marker-end="url(#erl)"/>
+          <text class="rell" x="478" y="284">1</text>
+          <text class="rell" x="572" y="140">N</text>
+
+          <!-- orders 1:N idempotency_keys (order_id FK) -->
+          <path class="rel" d="M 532 430 H 584" marker-end="url(#erl)"/>
+          <text class="rell" x="538" y="422">1</text>
+          <text class="rell" x="574" y="422">N</text>
+
+          <!-- orders 1:1 payments -->
+          <path class="rel" d="M 532 500 H 548 V 790 H 1188 V 120 H 1160" marker-end="url(#erl)"/>
+          <text class="rell" x="538" y="494">1</text>
+          <text class="rell" x="1170" y="112">0..1</text>
+
+          <!-- order_items 1:N booking_allocations -->
+          <path class="rel" d="M 584 256 H 562 V 644 H 532" marker-end="url(#erl)"/>
+          <text class="rell" x="576" y="248">1</text>
+          <text class="rell" x="540" y="638">N</text>
+
+          <!-- inventory_buckets 1:N booking_allocations -->
+          <path class="rel" d="M 236 604 H 286" marker-end="url(#erl)"/>
+          <text class="rell" x="240" y="596">1</text>
+          <text class="rell" x="274" y="596">N</text>
+
+          <!-- users 1:N idempotency_keys (routed left/below) -->
+          <path class="rel" d="M 24 104 H 8 V 766 H 718 V 550" marker-end="url(#erl)"/>
+          <text class="rell" x="14" y="98">1</text>
+          <text class="rell" x="726" y="558">N</text>
+        </svg>
+      </div>
+      <div class="legend">
+        <span class="li"><span class="keychip">PK</span> primary key</span>
+        <span class="li"><span class="keychip" style="background:#ecfeff;border-color:#a5f3fc;color:#155e75">FK</span> foreign key</span>
+        <span class="li">crow's-foot endpoint label 1 / N</span>
+        <span class="li"><code>order_items</code> is green — line item + hold ledger</span>
+        <span class="li"><code>inventory_buckets</code> is orange — per event×tier counters (4 buckets)</span>
+        <span class="li"><code>booking_allocations</code> is purple — which bucket(s) each item consumed</span>
+      </div>
+    </section>
+
+    <!-- 03 States & invariants -->
+    <section class="doc-section" id="d3">
+      <h2><span class="num">03</span> States &amp; invariants</h2>
+
+      <h3>Order lifecycle (<code>orders.status</code>)</h3>
+      <div class="state-flow">
+        <span class="state">PENDING_PAYMENT</span>
+        <span class="state-arrow">→</span>
+        <span class="state good">PAID</span>
+        <span class="state-arrow">|</span>
+        <span class="state bad">PAYMENT_FAILED</span>
+        <span class="state-arrow">|</span>
+        <span class="state warn">EXPIRED</span>
+        <span class="state-arrow">|</span>
+        <span class="state">CANCELLED</span>
+      </div>
+      <p style="font-size:13px;color:var(--muted)">Terminal states: <code>PAID</code>, <code>PAYMENT_FAILED</code>, <code>EXPIRED</code>, <code>CANCELLED</code>. <code>PAID</code> requires <code>paid_at IS NOT NULL</code> (CHECK).</p>
+
+      <h3>Line-item / hold lifecycle (<code>order_items.status</code>)</h3>
+      <div class="state-flow">
+        <span class="state warn">HELD</span>
+        <span class="state-arrow">→</span>
+        <span class="state good">CONFIRMED</span>
+        <span class="state-note">payment succeeded · counter unchanged</span>
+        <span class="state-arrow">|</span>
+        <span class="state">RELEASED</span>
+        <span class="state-note">payment failed / cancelled · counter + qty</span>
+        <span class="state-arrow">|</span>
+        <span class="state bad">EXPIRED</span>
+        <span class="state-note">TTL elapsed · counter + qty</span>
+      </div>
+      <ul>
+        <li><strong>Reserve</strong> (one transaction): insert <code>orders</code> (<code>PENDING_PAYMENT</code>), <code>payments</code> (<code>PENDING</code>) and one <code>order_items</code> row per tier with <code>status = 'HELD'</code> and <code>expires_at</code>; for each item allocate its <code>qty</code> from that tier's <code>inventory_buckets</code> (random single-bucket atomic decrement fast path, split across that tier's buckets in <code>bucket_no</code> order when needed) and record takes in <code>booking_allocations</code>; insert/arm <code>idempotency_keys</code> row and store the 201 snapshot.</li>
+        <li><strong>Confirm</strong> (one transaction): conditional <code>HELD → CONFIRMED</code> only while <code>expires_at &gt; now()</code> (DB clock); order → <code>PAID</code>, <code>paid_at = now()</code>; payment → <code>SUCCEEDED</code>; store idempotency response snapshot. Counter unchanged.</li>
+        <li><strong>Release / expire</strong> (one transaction): conditional status transition from <code>HELD</code> only, then restore each item's <code>booking_allocations</code> into their exact buckets (<code>remaining += allocation.qty</code>, ordered by <code>event_id, bucket_no</code>) — inventory can only be restored once because the transition can only happen once.</li>
+        <li><strong>Compensation:</strong> if payment succeeded but the hold expired before confirm, payment moves to <code>REFUNDED</code> (or <code>VOIDED</code>), item stays <code>EXPIRED</code>, and an outbox event records the compensation.</li>
+      </ul>
+
+      <h3>Invariants</h3>
+      <div class="invariants">
+        <span class="inv"><b>I1</b> per bucket: 0 ≤ remaining ≤ capacity (CHECKs)</span>
+        <span class="inv"><b>I2</b> per event×tier: Σ buckets.remaining = tier.capacity − Σ HELD/CONFIRMED qty for tier</span>
+        <span class="inv"><b>I7</b> Σ allocations (active items) = Σ HELD/CONFIRMED qty</span>
+        <span class="inv"><b>I3</b> a HELD row always has expires_at</span>
+        <span class="inv"><b>I4</b> order total = Σ line totals, prices from catalog</span>
+        <span class="inv"><b>I5</b> one payment row per order</span>
+        <span class="inv"><b>I6</b> idempotency unique per (user, key) with stored response</span>
+      </div>
+      <div class="callout info">
+        <span class="label">Enforced in the schema</span>
+        <code>event_invariant_violations</code> view returns any event×tier where bucket capacity, bucket remaining, ledger and allocations disagree — run it after every test and in production reconciliation (empty result expected).
+      </div>
+    </section>
+
+    <!-- 04 Tables -->
+    <section class="doc-section" id="d4">
+      <h2><span class="num">04</span> Table reference</h2>
+      <p>Types are PostgreSQL. Every table with an <code>updated_at</code> column gets the shared <code>set_updated_at()</code> trigger (defined below).</p>
+
+      <h3 id="d4-users"><span class="tname">users</span> <span class="pill med">mocked · no auth</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>uuid</code></td><td><span class="pill pk">PK</span> default <code>gen_random_uuid()</code></td><td>Seed uses fixed UUIDs so requests are reproducible.</td></tr>
+            <tr><td><code>display_name</code></td><td><code>text</code></td><td>NOT NULL</td><td>Shown in the mock-user picker.</td></tr>
+            <tr><td><code>timezone</code></td><td><code>text</code></td><td>NOT NULL DEFAULT <code>'UTC'</code></td><td>IANA name for local event-time display.</td></tr>
+            <tr><td><code>country_code</code></td><td><code>char(2)</code></td><td>NULL allowed</td><td>Optional; demonstrates globally distributed users.</td></tr>
+            <tr><td><code>created_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td>UTC.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="d4-events"><span class="tname">events</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>uuid</code></td><td><span class="pill pk">PK</span> default <code>gen_random_uuid()</code></td><td></td></tr>
+            <tr><td><code>slug</code></td><td><code>text</code></td><td><span class="pill uq">UNIQUE</span> NOT NULL</td><td>URL-friendly identifier.</td></tr>
+            <tr><td><code>name</code>, <code>venue</code></td><td><code>text</code></td><td>NOT NULL</td><td></td></tr>
+            <tr><td><code>starts_at</code></td><td><code>timestamptz</code></td><td>NOT NULL</td><td>Stored UTC; rendered in user timezone.</td></tr>
+            <tr><td><code>timezone</code></td><td><code>text</code></td><td>NOT NULL DEFAULT <code>'UTC'</code></td><td>Venue timezone.</td></tr>
+            <tr><td><code>currency</code></td><td><code>char(3)</code></td><td><span class="pill chk">CHECK</span> <code>= 'USD'</code>, NOT NULL DEFAULT <code>'USD'</code></td><td>Single-currency requirement.</td></tr>
+            <tr><td><code>created_at</code>, <code>updated_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td>Trigger maintains <code>updated_at</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="d4-tiers"><span class="tname">ticket_tiers</span> <span class="pill idx">pricing + quota + per-order limits</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>uuid</code></td><td><span class="pill pk">PK</span> default <code>gen_random_uuid()</code></td><td></td></tr>
+            <tr><td><code>code</code></td><td><code>text</code></td><td><span class="pill chk">CHECK</span> IN ('VIP','FRONT_ROW','GA'), NOT NULL</td><td><span class="pill uq">UNIQUE</span> <code>code</code> — tiers are global (no <code>event_id</code>; migration <code>002_drop_tier_event_id.sql</code>).</td></tr>
+            <tr><td><code>name</code></td><td><code>text</code></td><td>NOT NULL</td><td>Display name: VIP, Front Row, General Admission.</td></tr>
+            <tr><td><code>price_cents</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &gt; 0, NOT NULL</td><td>10000 / 5000 / 1000.</td></tr>
+            <tr><td><code>capacity</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &gt; 0, NOT NULL</td><td>Tier quota: VIP 50, Front Row 100, GA 500 (sum 650 per event).</td></tr>
+            <tr><td><code>max_per_order</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &gt; 0, DEFAULT 6</td><td>Anti-scalping limit validated server-side.</td></tr>
+            <tr><td><code>sort_order</code></td><td><code>smallint</code></td><td>NOT NULL DEFAULT 0</td><td>Tier display order.</td></tr>
+            <tr><td><code>created_at</code>, <code>updated_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td>Trigger maintains <code>updated_at</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="d4-buckets"><span class="tname">inventory_buckets</span> <span class="pill idx">the bucketed inventory counters</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>uuid</code></td><td><span class="pill pk">PK</span> default <code>gen_random_uuid()</code></td><td></td></tr>
+            <tr><td><code>event_id</code></td><td><code>uuid</code></td><td><span class="pill fk">FK</span> → <code>events(id)</code> ON DELETE CASCADE</td><td><span class="pill uq">UNIQUE</span> <code>(event_id, tier_id, bucket_no)</code>.</td></tr>
+            <tr><td><code>tier_id</code></td><td><code>uuid</code></td><td><span class="pill fk">FK</span> → <code>ticket_tiers(id)</code> ON DELETE CASCADE</td><td>Buckets belong to one tier of one event.</td></tr>
+            <tr><td><code>bucket_no</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &ge; 0, NOT NULL</td><td>0–3 (4 buckets per event×tier, created automatically by triggers).</td></tr>
+            <tr><td><code>capacity</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &gt; 0, NOT NULL</td><td>Even split of the tier quota; remainder to lower bucket numbers (e.g. VIP 50 → 13+13+12+12).</td></tr>
+            <tr><td><code>remaining</code></td><td><code>integer</code></td><td>NOT NULL · <span class="pill chk">CHECK</span> <code>remaining &ge; 0</code> and <code>remaining &le; capacity</code></td><td>Decremented atomically with <code>WHERE remaining &ge; $take</code>.</td></tr>
+            <tr><td><code>created_at</code>, <code>updated_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td>Trigger maintains <code>updated_at</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13px;color:var(--muted)">Tier availability for an event = <code>SUM(remaining)</code> over the event×tier's buckets; event remaining = sum across tiers. Triggers <code>events_create_buckets</code> and <code>ticket_tiers_create_buckets</code> create 4 buckets for every new event×tier; migration 006 backfills existing data.</p>
+
+      <h3 id="d4-allocations"><span class="tname">booking_allocations</span> <span class="pill idx">bucket consumption ledger</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>bigint</code></td><td><span class="pill pk">PK</span> GENERATED ALWAYS AS IDENTITY</td><td></td></tr>
+            <tr><td><code>order_item_id</code></td><td><code>uuid</code></td><td><span class="pill fk">FK</span> → <code>order_items(id)</code> ON DELETE CASCADE</td><td><span class="pill uq">UNIQUE</span> <code>(order_item_id, bucket_id)</code>.</td></tr>
+            <tr><td><code>bucket_id</code></td><td><code>uuid</code></td><td><span class="pill fk">FK</span> → <code>inventory_buckets(id)</code>, NOT NULL</td><td>Bucket that was decremented for this item.</td></tr>
+            <tr><td><code>qty</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &gt; 0, NOT NULL</td><td>Units taken from this bucket; sum per item = <code>order_items.qty</code>.</td></tr>
+            <tr><td><code>created_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="d4-orders"><span class="tname">orders</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>uuid</code></td><td><span class="pill pk">PK</span> default <code>gen_random_uuid()</code></td><td></td></tr>
+            <tr><td><code>user_id</code></td><td><code>uuid</code></td><td><span class="pill fk">FK</span> → <code>users(id)</code>, NOT NULL</td><td></td></tr>
+            <tr><td><code>event_id</code></td><td><code>uuid</code></td><td><span class="pill fk">FK</span> → <code>events(id)</code>, NOT NULL</td><td>All items must belong to this event (app-enforced).</td></tr>
+            <tr><td><code>status</code></td><td><code>text</code></td><td><span class="pill chk">CHECK</span> IN (<code>PENDING_PAYMENT</code>, <code>PAID</code>, <code>PAYMENT_FAILED</code>, <code>EXPIRED</code>, <code>CANCELLED</code>), DEFAULT <code>PENDING_PAYMENT</code></td><td>Transitioned conditionally by the app.</td></tr>
+            <tr><td><code>total_cents</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &ge; 0, NOT NULL</td><td>Server-computed from catalog prices; never from the client.</td></tr>
+            <tr><td><code>currency</code></td><td><code>char(3)</code></td><td><span class="pill chk">CHECK</span> <code>= 'USD'</code>, DEFAULT <code>'USD'</code></td><td></td></tr>
+            <tr><td><code>expires_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now() + interval '10 minutes'</code></td><td>Payment window deadline; mirrors item holds.</td></tr>
+            <tr><td><code>paid_at</code></td><td><code>timestamptz</code></td><td>NULL · <span class="pill chk">CHECK</span> <code>status &lt;&gt; 'PAID' OR paid_at IS NOT NULL</code></td><td></td></tr>
+            <tr><td><code>created_at</code>, <code>updated_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13px;color:var(--muted)">Index: <code>orders_user_created_idx (user_id, created_at DESC)</code> for "my bookings"; <code>orders_pending_expiry_idx (expires_at) WHERE status = 'PENDING_PAYMENT'</code> for expiry scans.</p>
+
+      <h3 id="d4-order-items"><span class="tname">order_items</span> <span class="pill fix">line item + hold ledger</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>uuid</code></td><td><span class="pill pk">PK</span> default <code>gen_random_uuid()</code></td><td></td></tr>
+            <tr><td><code>order_id</code></td><td><code>uuid</code></td><td><span class="pill fk">FK</span> → <code>orders(id)</code> ON DELETE CASCADE, NOT NULL</td><td></td></tr>
+            <tr><td><code>tier_id</code></td><td><code>uuid</code></td><td><span class="pill fk">FK</span> → <code>ticket_tiers(id)</code>, NOT NULL</td><td></td></tr>
+            <tr><td><code>qty</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &gt; 0, NOT NULL</td><td>App enforces <code>qty &le; tier.max_per_order</code>.</td></tr>
+            <tr><td><code>unit_price_cents</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &ge; 0, NOT NULL</td><td>Price snapshot at reservation time.</td></tr>
+            <tr><td><code>line_total_cents</code></td><td><code>integer</code></td><td>GENERATED ALWAYS AS <code>(qty * unit_price_cents)</code> STORED</td><td>Always consistent by construction.</td></tr>
+            <tr><td><code>status</code></td><td><code>text</code></td><td><span class="pill chk">CHECK</span> IN (<code>HELD</code>, <code>CONFIRMED</code>, <code>RELEASED</code>, <code>EXPIRED</code>), DEFAULT <code>HELD</code></td><td>A <code>HELD</code> row is the reservation/hold.</td></tr>
+            <tr><td><code>expires_at</code></td><td><code>timestamptz</code></td><td>NULL · <span class="pill chk">CHECK</span> <code>status &lt;&gt; 'HELD' OR expires_at IS NOT NULL</code></td><td>Set at reserve; compared with DB <code>now()</code>.</td></tr>
+            <tr><td><code>created_at</code>, <code>updated_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul style="font-size:13.5px">
+        <li><span class="pill uq">UNIQUE</span> <code>(order_id, tier_id)</code> — one line per tier per order (quantities are aggregated per tier; bucket splitting stays internal to inventory).</li>
+        <li><span class="pill idx">INDEX</span> <code>order_items_hold_expiry_idx ON order_items (expires_at) WHERE status = 'HELD'</code> — makes the reaper query an index scan over only live holds.</li>
+        <li><span class="pill idx">INDEX</span> <code>order_items_order_idx (order_id)</code> and <code>order_items_tier_status_idx (tier_id, status)</code> — order detail loads and invariant queries.</li>
+        <li><strong>Why no separate <code>holds</code> table:</strong> a hold <em>is</em> an order line awaiting payment. Merging them means the reservation quantity and the eventual ordered quantity can never disagree, and the release/confirm transitions are single-row conditional updates.</li>
+      </ul>
+
+      <h3 id="d4-idem"><span class="tname">idempotency_keys</span> <span class="pill fix">retry-safe bookings</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>user_id</code></td><td><code>uuid</code></td><td><span class="pill pk">PK</span>, <span class="pill fk">FK</span> → <code>users(id)</code></td><td>Composite PK with <code>key</code>.</td></tr>
+            <tr><td><code>key</code></td><td><code>text</code></td><td><span class="pill pk">PK</span> · <span class="pill chk">CHECK</span> length 1–128</td><td>Client-generated per checkout attempt; reused across retries.</td></tr>
+            <tr><td><code>request_hash</code></td><td><code>text</code></td><td>NOT NULL</td><td>Detects key reuse with a different payload → 422.</td></tr>
+            <tr><td><code>status</code></td><td><code>text</code></td><td><span class="pill chk">CHECK</span> IN (<code>IN_PROGRESS</code>, <code>COMPLETED</code>), DEFAULT <code>IN_PROGRESS</code></td><td>Concurrent duplicate sees the first request in flight.</td></tr>
+            <tr><td><code>order_id</code></td><td><code>uuid</code></td><td>NULL · <span class="pill fk">FK</span> → <code>orders(id)</code> ON DELETE SET NULL</td><td>Linked on completion.</td></tr>
+            <tr><td><code>response_status</code></td><td><code>integer</code></td><td>NULL</td><td>HTTP status snapshot.</td></tr>
+            <tr><td><code>response_body</code></td><td><code>jsonb</code></td><td>NULL</td><td>Response snapshot for replay.</td></tr>
+            <tr><td><code>created_at</code>, <code>updated_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td><code>updated_at</code> ages out stale <code>IN_PROGRESS</code> rows.</td></tr>
+            <tr><td><code>expires_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now() + interval '24 hours'</code></td><td>Retention; cleanup job deletes expired rows.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul style="font-size:13.5px">
+        <li><span class="pill chk">CHECK</span> <code>status &lt;&gt; 'COMPLETED' OR (response_status IS NOT NULL AND response_body IS NOT NULL)</code> — a completed key always has a replayable result.</li>
+        <li><span class="pill idx">INDEX</span> <code>idempotency_keys_expiry_idx (expires_at)</code> — TTL cleanup.</li>
+        <li>The PK is the concurrency primitive: only one request can insert <code>(user_id, key)</code>; the loser reads the winner's row instead of charging again.</li>
+      </ul>
+
+      <h3 id="d4-payments"><span class="tname">payments</span> <span class="pill med">simulated provider</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>uuid</code></td><td><span class="pill pk">PK</span> default <code>gen_random_uuid()</code></td><td></td></tr>
+            <tr><td><code>order_id</code></td><td><code>uuid</code></td><td><span class="pill uq">UNIQUE</span> <span class="pill fk">FK</span> → <code>orders(id)</code> ON DELETE CASCADE, NOT NULL</td><td>Exactly one payment record per order — enforces "charge once" at the schema level.</td></tr>
+            <tr><td><code>amount_cents</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &gt; 0, NOT NULL</td><td>Must equal <code>orders.total_cents</code> (app check).</td></tr>
+            <tr><td><code>currency</code></td><td><code>char(3)</code></td><td><span class="pill chk">CHECK</span> <code>= 'USD'</code>, DEFAULT <code>'USD'</code></td><td></td></tr>
+            <tr><td><code>status</code></td><td><code>text</code></td><td><span class="pill chk">CHECK</span> IN (<code>PENDING</code>, <code>PROCESSING</code>, <code>SUCCEEDED</code>, <code>FAILED</code>, <code>VOIDED</code>, <code>REFUNDED</code>), DEFAULT <code>PENDING</code></td><td>Failure/compensation paths are explicit states.</td></tr>
+            <tr><td><code>provider</code></td><td><code>text</code></td><td>NOT NULL DEFAULT <code>'simulated'</code></td><td>Marks fake PSP; swappable later.</td></tr>
+            <tr><td><code>provider_ref</code></td><td><code>text</code></td><td>NULL · <span class="pill uq">UNIQUE</span></td><td>Simulator's idempotency reference for the charge.</td></tr>
+            <tr><td><code>failure_reason</code></td><td><code>text</code></td><td>NULL</td><td>Shown in the UI as "payment declined".</td></tr>
+            <tr><td><code>created_at</code>, <code>updated_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13px;color:var(--muted)">Index: <code>payments_status_idx (status)</code> — reconciliation scans for <code>PENDING</code>/<code>FAILED</code> anomalies.</p>
+
+      <h3 id="d4-outbox"><span class="tname">outbox_events</span> <span class="pill fix">reliable async + reconciliation</span></h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th class="col-c">Column</th><th class="col-t">Type</th><th>Constraints / default</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>id</code></td><td><code>bigint</code></td><td><span class="pill pk">PK</span> GENERATED ALWAYS AS IDENTITY</td><td>Ordering key for workers.</td></tr>
+            <tr><td><code>aggregate_type</code></td><td><code>text</code></td><td><span class="pill chk">CHECK</span> IN ('order','payment','inventory'), NOT NULL</td><td>Logical subject kind.</td></tr>
+            <tr><td><code>aggregate_id</code></td><td><code>uuid</code></td><td>NOT NULL</td><td>No FK by design (polymorphic, decoupled from row deletion).</td></tr>
+            <tr><td><code>event_type</code></td><td><code>text</code></td><td>NOT NULL</td><td>e.g. <code>order.paid</code>, <code>order.expired</code>, <code>payment.refunded</code>.</td></tr>
+            <tr><td><code>payload</code></td><td><code>jsonb</code></td><td>NOT NULL DEFAULT <code>'{}'</code></td><td>Event data.</td></tr>
+            <tr><td><code>created_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td></td></tr>
+            <tr><td><code>available_at</code></td><td><code>timestamptz</code></td><td>NOT NULL DEFAULT <code>now()</code></td><td>Enables backoff scheduling.</td></tr>
+            <tr><td><code>processed_at</code></td><td><code>timestamptz</code></td><td>NULL</td><td>Set when a worker completes the event.</td></tr>
+            <tr><td><code>attempts</code></td><td><code>integer</code></td><td><span class="pill chk">CHECK</span> &ge; 0, DEFAULT 0</td><td>Retry accounting.</td></tr>
+            <tr><td><code>last_error</code></td><td><code>text</code></td><td>NULL</td><td>Last failure for debugging/alerts.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13px;color:var(--muted)">Index: <code>outbox_pending_idx (available_at, id) WHERE processed_at IS NULL</code> — worker polls pending events in order.</p>
+
+      <h3 id="d4-extra"><span class="tname">functions &amp; views</span></h3>
+      <ul>
+        <li><code>set_updated_at()</code> trigger function + triggers on <code>events</code>, <code>inventory_buckets</code>, <code>ticket_tiers</code>, <code>orders</code>, <code>order_items</code>, <code>idempotency_keys</code>, <code>payments</code>.</li>
+        <li><code>events_create_buckets</code> / <code>ticket_tiers_create_buckets</code> triggers + <code>create_buckets_for_event_tier()</code> — create 4 buckets per (event, tier), splitting the tier quota evenly (remainder to lower bucket_no).</li>
+        <li><code>event_availability</code> view — per event×tier: tier <code>capacity</code>, <code>available = SUM(buckets.remaining)</code>, <code>held_and_sold = capacity − available</code>, bucket count.</li>
+        <li><code>event_invariant_violations</code> view — per event×tier: checks bucket capacity = tier capacity, bucket remaining = capacity − ledger, bucket remaining = bucket capacity − active allocations, ledger = active allocations. Empty result = healthy.</li>
+      </ul>
+    </section>
+
+    <!-- 05 Seed -->
+    <section class="doc-section" id="d5">
+      <h2><span class="num">05</span> Seed data</h2>
+      <p>One concert, three global tiers with their own quotas (50 VIP / 100 Front Row / 500 GA = 650 total), and three mock users in different timezones/countries.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Entity</th><th>Values</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Event</strong></td><td>Midnight Sky Tour — Live in Concert · Summit Arena · 2026-07-18 19:30 America/New_York (23:30 UTC) · total 650 (50+100+500) · 12 buckets (4 per tier)</td><td>id <code>10000000-…-0001</code></td></tr>
+            <tr><td><strong>VIP</strong></td><td>$100 · capacity 50</td><td><code>price_cents = 10000</code>, max 6 / order · buckets 13+13+12+12</td></tr>
+            <tr><td><strong>Front Row</strong></td><td>$50 · capacity 100</td><td><code>price_cents = 5000</code>, max 6 / order · buckets 25×4</td></tr>
+            <tr><td><strong>GA</strong></td><td>$10 · capacity 500</td><td><code>price_cents = 1000</code>, max 6 / order · buckets 125×4</td></tr>
+            <tr><td><strong>Users</strong></td><td>Ava Chen (America/New_York, US) · Kenji Sato (Asia/Tokyo, JP) · Zanele Dlamini (Africa/Johannesburg, ZA)</td><td>Mock identities; fixed UUIDs <code>20000000-…-0001..3</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout info">
+        <span class="label">Seeding is code, not a SQL file</span>
+        The seed lives in the backend as <code>cmd/seed</code> + <code>internal/seed</code> (Go + GORM, idempotent inserts with
+        <code>ON CONFLICT DO NOTHING</code>). Run <code>go run ./cmd/seed</code> to apply it, or
+        <code>go run ./cmd/seed -reset</code> to truncate and reseed. Fixed IDs:
+        event <code>10000000-…-0001</code>, tiers <code>30000000-…-0001..3</code>,
+        users <code>20000000-…-0001..3</code>.
+      </div>
+    </section>
+
+    <!-- 06 Intended SQL usage -->
+    <section class="doc-section" id="d6">
+      <h2><span class="num">06</span> Intended SQL usage (how the app will use the schema)</h2>
+      <p>These are the transactions the schema was shaped for. They are listed here as schema-level contracts; the backend implementation comes next.</p>
+
+      <h3>Reserve — one transaction</h3>
+      <ul>
+        <li>Insert <code>orders</code> (<code>PENDING_PAYMENT</code>, server-computed <code>total_cents</code>), <code>payments</code> (<code>PENDING</code>) and <code>order_items</code> (<code>HELD</code>, expiry, price snapshot). Then for each item allocate its qty from that tier's buckets (<code>event_id = $event_id AND tier_id = $tier_id</code>) — fast path picks a random bucket and takes the whole qty atomically:</li>
+      </ul>
+      <div class="sqlblock">
+        <button class="copy" type="button">Copy</button>
+        <pre>UPDATE inventory_buckets
+SET remaining = remaining - $qty, updated_at = now()
+WHERE id = $bucket_id
+  AND tier_id = $tier_id
+  AND remaining &gt;= $qty
+RETURNING remaining;
+
+-- zero rows => try the next random bucket; if no single bucket fits the qty,
+-- fall back to splitting across that tier's buckets in bucket_no order
+INSERT INTO booking_allocations (order_item_id, bucket_id, qty)
+VALUES ($item_id, $bucket_id, $take);</pre>
+      </div>
+      <ul>
+        <li>If any item cannot be fully allocated (its tier is sold out), the transaction rolls back (all bucket decrements, order, payment, items, idempotency claim) → <code>409 SOLD_OUT</code>. Store the <code>201 PENDING_PAYMENT</code> snapshot under the idempotency key in the same tx.</li>
+      </ul>
+
+      <h3>Confirm — one transaction</h3>
+      <div class="sqlblock">
+        <button class="copy" type="button">Copy</button>
+        <pre>-- all lines must transition together, using the DB clock
+UPDATE order_items
+SET status = 'CONFIRMED', updated_at = now()
+WHERE order_id = $order_id
+  AND status = 'HELD'
+  AND expires_at &gt; now();
+
+-- if rowcount == number of lines for this order:
+UPDATE orders
+SET status = 'PAID', paid_at = now(), updated_at = now()
+WHERE id = $order_id
+  AND status = 'PENDING_PAYMENT';</pre>
+      </div>
+
+      <h3>Release / expire — idempotent conditional transitions</h3>
+      <div class="sqlblock">
+        <button class="copy" type="button">Copy</button>
+        <pre>-- release: conditional item transition wins exactly once
+UPDATE order_items
+SET status = CASE WHEN expires_at &lt;= now() THEN 'EXPIRED' ELSE 'RELEASED' END,
+    updated_at = now()
+WHERE id = $item_id AND status = 'HELD';
+
+-- only if that updated a row: restore this item's bucket allocations
+UPDATE inventory_buckets b
+SET remaining = b.remaining + ba.qty,
+    updated_at = now()
+FROM booking_allocations ba
+WHERE ba.order_item_id = $item_id
+  AND ba.bucket_id = b.id
+ORDER BY b.event_id, b.bucket_no;  -- canonical lock order (app applies rows in order)
+
+-- reaper scans with:
+-- SELECT id, order_id FROM order_items
+-- WHERE status = 'HELD' AND expires_at &lt;= now()
+-- ORDER BY expires_at, id
+-- FOR UPDATE SKIP LOCKED
+-- LIMIT 100;</pre>
+      </div>
+      <div class="callout warn">
+        <span class="label">Do not mix app clocks</span>
+        All expiry decisions use database <code>now()</code>; expires_at is set with <code>now() + interval</code>, never from the Node process.
+      </div>
+    </section>
+
+    <!-- 07 Full DDL -->
+    <section class="doc-section" id="d7">
+      <h2><span class="num">07</span> Full DDL</h2>
+      <p>Complete final schema (PostgreSQL 13+, uses built-in <code>gen_random_uuid()</code>). In the backend repo this is produced by <code>001_init.sql</code>, <code>002_drop_tier_event_id.sql</code> (tiers become global) and <code>003_move_capacity_to_events.sql</code> (capacity/remaining move to <code>events</code> and the views are recreated) and <code>004_payment_processing_status.sql</code> (adds the <code>PROCESSING</code> payment claim state for the split reserve/pay flow) <code>005_bucketing.sql</code> (event-bucketed inventory) and <code>006_per_tier_inventory.sql</code> (per-tier quotas + buckets per event×tier; events.capacity dropped; views per event×tier).</p>
+      <div class="sqlblock">
+        <div class="filetag">db/migrations/001_init.sql</div>
+        <button class="copy" type="button">Copy</button>
+        <pre id="sql-ddl">BEGIN;
+
+-- ---------------------------------------------------------------------------
+-- Mocked identities (no auth)
+-- ---------------------------------------------------------------------------
+CREATE TABLE users (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  display_name  text NOT NULL,
+  timezone      text NOT NULL DEFAULT 'UTC',
+  country_code  char(2),
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------------
+-- Events
+-- ---------------------------------------------------------------------------
+CREATE TABLE events (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug        text NOT NULL UNIQUE,
+  name        text NOT NULL,
+  venue       text NOT NULL,
+  starts_at   timestamptz NOT NULL,
+  timezone    text NOT NULL DEFAULT 'UTC',
+  currency    char(3) NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- ---------------------------------------------------------------------------
+-- Ticket tiers: global pricing + per-order limits + tier quota
+-- ---------------------------------------------------------------------------
+CREATE TABLE ticket_tiers (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  code           text NOT NULL CHECK (code IN ('VIP', 'FRONT_ROW', 'GA')),
+  name           text NOT NULL,
+  price_cents    integer NOT NULL CHECK (price_cents &gt; 0),
+  capacity       integer NOT NULL CHECK (capacity &gt; 0),
+  max_per_order  integer NOT NULL DEFAULT 6 CHECK (max_per_order &gt; 0),
+  sort_order     smallint NOT NULL DEFAULT 0,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (code)
+);
+
+-- ---------------------------------------------------------------------------
+-- Bucketed inventory: 4 buckets per (event, tier) + allocation ledger
+-- ---------------------------------------------------------------------------
+CREATE TABLE inventory_buckets (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  event_id    uuid NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  tier_id     uuid NOT NULL REFERENCES ticket_tiers(id) ON DELETE CASCADE,
+  bucket_no   integer NOT NULL CHECK (bucket_no &gt;= 0),
+  capacity    integer NOT NULL CHECK (capacity &gt; 0),
+  remaining   integer NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (event_id, tier_id, bucket_no),
+  CHECK (remaining &gt;= 0),
+  CHECK (remaining &lt;= capacity)
+);
+
+-- ---------------------------------------------------------------------------
+-- Orders: one booking attempt
+-- ---------------------------------------------------------------------------
+CREATE TABLE orders (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid NOT NULL REFERENCES users(id),
+  event_id    uuid NOT NULL REFERENCES events(id),
+  status      text NOT NULL DEFAULT 'PENDING_PAYMENT'
+              CHECK (status IN ('PENDING_PAYMENT', 'PAID', 'PAYMENT_FAILED', 'EXPIRED', 'CANCELLED')),
+  total_cents integer NOT NULL CHECK (total_cents &gt;= 0),
+  currency    char(3) NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+  expires_at  timestamptz NOT NULL DEFAULT (now() + interval '10 minutes'),
+  paid_at     timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  CHECK (status &lt;&gt; 'PAID' OR paid_at IS NOT NULL)
+);
+
+CREATE INDEX orders_user_created_idx ON orders (user_id, created_at DESC);
+CREATE INDEX orders_pending_expiry_idx ON orders (expires_at) WHERE status = 'PENDING_PAYMENT';
+
+-- ---------------------------------------------------------------------------
+-- Order items = line items AND holds (HELD -> CONFIRMED / RELEASED / EXPIRED)
+-- ---------------------------------------------------------------------------
+CREATE TABLE order_items (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id          uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  tier_id           uuid NOT NULL REFERENCES ticket_tiers(id),
+  qty               integer NOT NULL CHECK (qty &gt; 0),
+  unit_price_cents  integer NOT NULL CHECK (unit_price_cents &gt;= 0),
+  line_total_cents  integer GENERATED ALWAYS AS (qty * unit_price_cents) STORED,
+  status            text NOT NULL DEFAULT 'HELD'
+                    CHECK (status IN ('HELD', 'CONFIRMED', 'RELEASED', 'EXPIRED')),
+  expires_at        timestamptz,
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  updated_at        timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (order_id, tier_id),
+  CHECK (status &lt;&gt; 'HELD' OR expires_at IS NOT NULL)
+);
+
+CREATE INDEX order_items_order_idx ON order_items (order_id);
+CREATE INDEX order_items_hold_expiry_idx ON order_items (expires_at) WHERE status = 'HELD';
+CREATE INDEX order_items_tier_status_idx ON order_items (tier_id, status);
+
+CREATE TABLE booking_allocations (
+  id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  order_item_id  uuid NOT NULL REFERENCES order_items(id) ON DELETE CASCADE,
+  bucket_id      uuid NOT NULL REFERENCES inventory_buckets(id),
+  qty            integer NOT NULL CHECK (qty &gt; 0),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (order_item_id, bucket_id)
+);
+
+
+-- ---------------------------------------------------------------------------
+-- Idempotency: one row per (user, key); response snapshot for replay
+-- ---------------------------------------------------------------------------
+CREATE TABLE idempotency_keys (
+  user_id          uuid NOT NULL REFERENCES users(id),
+  key              text NOT NULL CHECK (length(key) BETWEEN 1 AND 128),
+  request_hash     text NOT NULL,
+  status           text NOT NULL DEFAULT 'IN_PROGRESS'
+                   CHECK (status IN ('IN_PROGRESS', 'COMPLETED')),
+  order_id         uuid REFERENCES orders(id) ON DELETE SET NULL,
+  response_status  integer,
+  response_body    jsonb,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  expires_at       timestamptz NOT NULL DEFAULT (now() + interval '24 hours'),
+  PRIMARY KEY (user_id, key),
+  CHECK (status &lt;&gt; 'COMPLETED' OR (response_status IS NOT NULL AND response_body IS NOT NULL))
+);
+
+CREATE INDEX idempotency_keys_expiry_idx ON idempotency_keys (expires_at);
+
+-- ---------------------------------------------------------------------------
+-- Simulated payments: exactly one record per order
+-- ---------------------------------------------------------------------------
+CREATE TABLE payments (
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id        uuid NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+  amount_cents    integer NOT NULL CHECK (amount_cents &gt; 0),
+  currency        char(3) NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+  status          text NOT NULL DEFAULT 'PENDING'
+                  CHECK (status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'VOIDED', 'REFUNDED')),
+  provider        text NOT NULL DEFAULT 'simulated',
+  provider_ref    text UNIQUE,
+  failure_reason  text,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX payments_status_idx ON payments (status);
+
+-- ---------------------------------------------------------------------------
+-- Outbox for reliable async events / reconciliation
+-- ---------------------------------------------------------------------------
+CREATE TABLE outbox_events (
+  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  aggregate_type  text NOT NULL CHECK (aggregate_type IN ('order', 'payment', 'inventory')),
+  aggregate_id    uuid NOT NULL,
+  event_type      text NOT NULL,
+  payload         jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  available_at    timestamptz NOT NULL DEFAULT now(),
+  processed_at    timestamptz,
+  attempts        integer NOT NULL DEFAULT 0 CHECK (attempts &gt;= 0),
+  last_error      text
+);
+
+CREATE INDEX outbox_pending_idx ON outbox_events (available_at, id) WHERE processed_at IS NULL;
+
+-- ---------------------------------------------------------------------------
+-- Shared updated_at trigger
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION set_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER events_set_updated_at            BEFORE UPDATE ON events            FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER inventory_buckets_set_updated_at BEFORE UPDATE ON inventory_buckets FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Each (event, tier) gets 4 buckets split from the tier capacity.
+CREATE OR REPLACE FUNCTION create_buckets_for_event_tier(ev uuid, tr uuid, cap_total integer)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  base int := cap_total / 4;
+  rem int := cap_total % 4;
+  c int;
+BEGIN
+  FOR i IN 0..3 LOOP
+    c := base + CASE WHEN i &lt; rem THEN 1 ELSE 0 END;
+    IF c &gt; 0 THEN
+      INSERT INTO inventory_buckets (event_id, tier_id, bucket_no, capacity, remaining)
+      VALUES (ev, tr, i, c, c)
+      ON CONFLICT (event_id, tier_id, bucket_no) DO NOTHING;
+    END IF;
+  END LOOP;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION create_event_tier_buckets_on_event()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE tr RECORD;
+BEGIN
+  FOR tr IN SELECT id, capacity FROM ticket_tiers LOOP
+    PERFORM create_buckets_for_event_tier(NEW.id, tr.id, tr.capacity);
+  END LOOP;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION create_event_tier_buckets_on_tier()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE ev RECORD;
+BEGIN
+  FOR ev IN SELECT id FROM events LOOP
+    PERFORM create_buckets_for_event_tier(ev.id, NEW.id, NEW.capacity);
+  END LOOP;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER events_create_buckets AFTER INSERT ON events
+  FOR EACH ROW EXECUTE FUNCTION create_event_tier_buckets_on_event();
+CREATE TRIGGER ticket_tiers_create_buckets AFTER INSERT ON ticket_tiers
+  FOR EACH ROW EXECUTE FUNCTION create_event_tier_buckets_on_tier();
+CREATE TRIGGER ticket_tiers_set_updated_at     BEFORE UPDATE ON ticket_tiers     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER orders_set_updated_at           BEFORE UPDATE ON orders           FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER order_items_set_updated_at      BEFORE UPDATE ON order_items      FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER idempotency_keys_set_updated_at BEFORE UPDATE ON idempotency_keys FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER payments_set_updated_at         BEFORE UPDATE ON payments         FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- ---------------------------------------------------------------------------
+-- Views
+-- ---------------------------------------------------------------------------
+CREATE VIEW event_availability AS
+SELECT
+  e.id                                            AS event_id,
+  t.id                                            AS tier_id,
+  t.code,
+  t.name,
+  t.price_cents,
+  t.capacity,
+  COALESCE(b.remaining, 0)::integer               AS available,
+  (t.capacity - COALESCE(b.remaining, 0))::integer AS held_and_sold,
+  COALESCE(b.bucket_count, 0)::integer            AS buckets
+FROM events e
+CROSS JOIN ticket_tiers t
+LEFT JOIN (
+  SELECT event_id, tier_id, SUM(remaining) AS remaining, COUNT(*) AS bucket_count
+  FROM inventory_buckets
+  GROUP BY event_id, tier_id
+) b ON b.event_id = e.id AND b.tier_id = t.id;
+
+-- Empty result set = all per-(event, tier) invariants hold.
+CREATE VIEW event_invariant_violations AS
+WITH expected AS (
+  SELECT e.id AS event_id, t.id AS tier_id, t.capacity AS tier_capacity
+  FROM events e CROSS JOIN ticket_tiers t
+),
+bucket_totals AS (
+  SELECT event_id, tier_id,
+         COALESCE(SUM(capacity), 0)::integer  AS bucket_capacity,
+         COALESCE(SUM(remaining), 0)::integer AS bucket_remaining
+  FROM inventory_buckets
+  GROUP BY event_id, tier_id
+),
+ledger AS (
+  SELECT o.event_id, oi.tier_id, COALESCE(SUM(oi.qty), 0)::integer AS ledger_qty
+  FROM orders o
+  JOIN order_items oi ON oi.order_id = o.id
+  WHERE oi.status IN ('HELD', 'CONFIRMED')
+  GROUP BY o.event_id, oi.tier_id
+),
+allocated AS (
+  SELECT ib.event_id, ib.tier_id, COALESCE(SUM(ba.qty), 0)::integer AS allocated_qty
+  FROM booking_allocations ba
+  JOIN order_items oi ON oi.id = ba.order_item_id
+  JOIN inventory_buckets ib ON ib.id = ba.bucket_id
+  WHERE oi.status IN ('HELD', 'CONFIRMED')
+  GROUP BY ib.event_id, ib.tier_id
+)
+SELECT
+  ex.event_id,
+  ex.tier_id,
+  ex.tier_capacity,
+  COALESCE(bt.bucket_capacity, 0)  AS bucket_capacity,
+  COALESCE(bt.bucket_remaining, 0) AS bucket_remaining,
+  COALESCE(l.ledger_qty, 0)        AS ledger_qty,
+  COALESCE(a.allocated_qty, 0)     AS allocated_qty
+FROM expected ex
+LEFT JOIN bucket_totals bt ON bt.event_id = ex.event_id AND bt.tier_id = ex.tier_id
+LEFT JOIN ledger l ON l.event_id = ex.event_id AND l.tier_id = ex.tier_id
+LEFT JOIN allocated a ON a.event_id = ex.event_id AND a.tier_id = ex.tier_id
+WHERE COALESCE(bt.bucket_capacity, 0) &lt;&gt; ex.tier_capacity
+   OR COALESCE(bt.bucket_remaining, 0) &lt;&gt; ex.tier_capacity - COALESCE(l.ledger_qty, 0)
+   OR COALESCE(bt.bucket_remaining, 0) &lt;&gt; COALESCE(bt.bucket_capacity, 0) - COALESCE(a.allocated_qty, 0)
+   OR COALESCE(l.ledger_qty, 0) &lt;&gt; COALESCE(a.allocated_qty, 0);
+
+COMMIT;</pre>
+      </div>
+    </section>
+
+    <!-- 08 Decisions -->
+    <section class="doc-section" id="d8">
+      <h2><span class="num">08</span> Decisions &amp; trade-offs</h2>
+      <div class="grid-2">
+        <div class="card">
+          <span class="tag">Decision 1</span>
+          <h4>Holds are order_items, not a separate table</h4>
+          <p>One row carries <code>qty</code>, price snapshot, status and <code>expires_at</code>. No dual-write between a "hold" and a "line item", so quantity and price can never drift. Trade-off: order_items mixes transient and confirmed states — handled by the status machine and the partial index.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Decision 2</span>
+          <h4>Per-tier bucketed counters on <code>inventory_buckets</code> with CHECKs + invariant view</h4>
+          <p>Each event×tier has 4 buckets, giving real per-tier availability (VIP 50 / Front Row 100 / GA 500) while spreading concurrent atomic decrements across rows. Random bucket choice is the fast path, split-across-buckets handles fragmentation, <code>booking_allocations</code> makes release/expiry restore exact buckets. Trade-off: more rows/complexity and availability is a SUM — mitigated by <code>remaining &gt;= 0</code>, <code>remaining &lt;= capacity</code>, the per-(event,tier) <code>event_invariant_violations</code> view, and grouped bucket sums in catalog queries.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Decision 3</span>
+          <h4>Idempotency PK <code>(user_id, key)</code> + stored response</h4>
+          <p>The unique constraint itself is the concurrency control: one request inserts, all concurrent duplicates read and replay. <code>request_hash</code> catches key reuse with a different body. 24h <code>expires_at</code> gives bounded storage.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Decision 4</span>
+          <h4>One payment row per order, explicit compensation states</h4>
+          <p><code>UNIQUE(order_id)</code> makes double charge impossible at the schema level; <code>provider_ref</code> makes the simulated PSP idempotent. <code>VOIDED</code>/<code>REFUNDED</code> represent the "charged but expired hold" compensation path.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Decision 5</span>
+          <h4>Money in integer cents, USD enforced by CHECK</h4>
+          <p>No floating point. Currency is fixed USD per the requirements; storing it now keeps the door open for multi-currency without a schema rewrite.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Decision 6</span>
+          <h4>UUIDs + timestamptz + DB clock</h4>
+          <p>UUIDs make public order ids non-enumerable and let the client generate/trace ids safely. All timestamps are UTC <code>timestamptz</code>; expiry decisions use <code>now()</code> from Postgres, never the Node process clock.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Decision 7</span>
+          <h4>Outbox in the same database</h4>
+          <p>Events commit atomically with the state change, so payment/expiry/reconciliation work can't be lost. Trade-off: a polling worker and at-least-once semantics; consumers must be idempotent.</p>
+        </div>
+        <div class="card">
+          <span class="tag">Decision 8</span>
+          <h4>What is deliberately NOT in this schema</h4>
+          <p>No seats table (capacity pools assumption #1), no auth tables, no partition tables yet (orders partitioned by event/time is a documented scale path), no multi-region/replica config. Per-tier bucketing (4 buckets per event×tier) is implemented; more buckets/queueing remain scale-tuning.</p>
+        </div>
+      </div>
+      <div class="callout good">
+        <span class="label">Ready for the next step</span>
+        With the schema frozen, the backend can be scaffolded around it: transaction helpers for reserve/confirm/release, idempotency middleware, the leased reaper query (<code>SKIP LOCKED</code>), simulated payment outside the transaction, and the parallel booking race test asserting exactly <em>capacity</em> successes.
+      </div>
+    </section>
+
+  </div>
+
+  <footer class="footer">
+    Companion to <a href="index.html">index.html</a> and <a href="architecture.html">architecture.html</a> · sources: <code>DESIGN.md</code>, <code>REQUIREMENTS.md</code>.
+  </footer>
+</main>
+
+<script>
+(function () {
+  var body = document.body;
+  var links = Array.prototype.slice.call(document.querySelectorAll('.sidebar a[href^="#"]'));
+  var sections = links.map(function (a) { return document.querySelector(a.getAttribute('href')); }).filter(Boolean);
+  var ticking = false;
+
+  function syncActive(id) {
+    links.forEach(function (a) {
+      a.classList.toggle('active', a.getAttribute('href') === '#' + id);
+    });
+  }
+
+  window.addEventListener('scroll', function () {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(function () {
+      ticking = false;
+      var current = sections[0];
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getBoundingClientRect().top <= 140) current = sections[i];
+      }
+      if (current) syncActive(current.id);
+    });
+  }, { passive: true });
+
+  document.getElementById('menuBtn').addEventListener('click', function () {
+    body.classList.toggle('nav-open');
+  });
+  document.getElementById('overlay').addEventListener('click', function () {
+    body.classList.remove('nav-open');
+  });
+  links.forEach(function (a) {
+    a.addEventListener('click', function () { body.classList.remove('nav-open'); });
+  });
+
+  document.querySelectorAll('.sqlblock .copy').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var pre = btn.parentElement.querySelector('pre');
+      var text = pre ? pre.innerText : '';
+      function done(ok) {
+        btn.textContent = ok ? 'Copied ✓' : 'Copy failed';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+      } else {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text; document.body.appendChild(ta); ta.select();
+          document.execCommand('copy'); document.body.removeChild(ta); done(true);
+        } catch (e) { done(false); }
+      }
+    });
+  });
+
+  window.addEventListener('load', function () {
+    if (location.hash) {
+      var el = document.querySelector(location.hash);
+      if (el) setTimeout(function () { el.scrollIntoView({ block: 'start' }); }, 50);
+    }
+  });
+})();
+</script>
+</body>
+</html>
